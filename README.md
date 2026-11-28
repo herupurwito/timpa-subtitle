@@ -1,18 +1,44 @@
 # Blur Video
 
-Aplikasi desktop Windows sederhana untuk menutupi area video dengan efek blur menggunakan FFmpeg.
+Aplikasi desktop Windows untuk memburamkan area tertentu pada video dan, bila diperlukan, menambahkan subtitle dari file `.srt`. Pemrosesan video dilakukan menggunakan FFmpeg.
+
+## Screenshot
+
+![Tampilan aplikasi Blur Video saat mengatur blur dan subtitle](screenshots/app-preview.png)
+
+## Persyaratan
+
+- Windows dan Python 3.8 atau lebih baru.
+- `ffmpeg` dan `ffprobe`, tersedia di `PATH` atau diletakkan di folder yang sama dengan `app.py`.
+- Build FFmpeg yang mendukung filter `subtitles`/libass dan encoder `libx264` untuk pemrosesan subtitle dan video.
+
+Aplikasi tidak mengunduh atau memasang dependensi secara otomatis.
 
 ## Menjalankan
 
-1. Pastikan Python 3.8+ dan FFmpeg tersedia di `PATH` (`ffmpeg` dan `ffprobe`).
-2. Jalankan `Jalankan.bat` atau `python app.py`.
-3. Pilih video, geser timeline ke waktu saat teks terlihat, lalu seret mouse pada pratinjau untuk memilih area.
-4. Atur kekuatan blur. Jika perlu, pilih file subtitle `.srt`, lalu pilih font, ukuran, gaya tebal/miring, dan warna.
-5. Centang **Atur posisi**, lalu seret tanda bidik di preview ke titik tengah teks subtitle yang diinginkan. Geser timeline untuk melihat frame video lain.
-6. Tekan **Proses video**, lalu pilih lokasi untuk menyimpan hasil.
+Jalankan `Jalankan.bat` atau buka terminal di folder aplikasi dan jalankan:
 
-Secara default, video diekspor sebagai Matroska (`.mkv`) dengan encode H.264 lossless dan preset `ultrafast`. Ini menghindari kehilangan kualitas akibat kompresi video, tetapi ukuran file dapat lebih besar. Hilangkan centang **Lossless** untuk encode CRF 18 yang lebih kecil dan biasanya lebih cepat. Audio disalin tanpa encode ulang.
+```powershell
+python app.py
+```
 
-Preview menampilkan frame dengan area blur dan subtitle sesuai pengaturan saat ini. Filter yang sama digunakan untuk preview dan ekspor; perbedaan visual hanya dari ukuran preview yang diperkecil dan encoding output. Saat mode **Atur posisi** aktif, titik bidik menunjukkan titik tengah blok teks subtitle. Pemrosesan subtitle memerlukan build FFmpeg dengan filter `subtitles`/libass.
+## Menggunakan
 
-Geser timeline untuk melihat frame pada waktu lain. Preview diperbarui setelah jeda singkat saat menggeser; area blur yang sudah dipilih tetap melekat ke gambar saat jendela diubah ukurannya atau dimaksimalkan. Frame pratinjau sementara disimpan di `.temp` di dalam folder proyek dan dihapus saat aplikasi ditutup. Aplikasi tidak mengunduh atau memasang library tambahan.
+1. Klik **Pilih video**. Format yang ditampilkan aplikasi: MP4, MKV, MOV, AVI, WebM, dan M4V.
+2. Geser timeline ke frame yang diinginkan, lalu seret mouse pada preview untuk memilih area blur. Atur **Kekuatan blur** sesuai kebutuhan.
+3. Jika ingin menambahkan subtitle, klik **Pilih file .srt**. Anda dapat memilih font, ukuran (12–72 px), gaya tebal/miring, dan warna. Klik **Hapus** untuk melepas subtitle.
+4. Aktifkan **Atur posisi**, lalu seret tanda bidik ke lokasi subtitle. Tanda bidik menunjukkan titik tengah blok teks. Geser timeline untuk memeriksa subtitle pada waktu yang berbeda.
+5. Periksa preview, klik **Proses video**, lalu pilih lokasi penyimpanan. Proses dapat dibatalkan dengan tombol **Batalkan**.
+
+Subtitle dirender langsung ke dalam video, bukan disimpan sebagai track terpisah. Subtitle diletakkan di atas gambar yang sudah diburamkan. Preview dan ekspor menggunakan filter blur serta subtitle yang sama; preview hanya ditampilkan pada ukuran yang lebih kecil, sedangkan hasil akhir juga dipengaruhi pengaturan encoding.
+
+## Hasil video
+
+Secara default, nama hasil berakhiran `.mkv` dan video dienkode sebagai H.264 dengan preset `ultrafast`. Opsi **Lossless** aktif secara default dan menggunakan CRF 0 untuk menjaga kualitas frame hasil filter, dengan konsekuensi ukuran file dapat lebih besar. Jika opsi tersebut dimatikan, aplikasi menggunakan CRF 18 untuk menghasilkan file yang biasanya lebih kecil. Audio disalin tanpa encode ulang.
+
+Blur dan subtitle memerlukan encode ulang video. File frame preview sementara disimpan di folder `.temp` dalam folder aplikasi dan dibersihkan saat aplikasi ditutup.
+
+## Pemecahan masalah
+
+- Jika aplikasi memberi peringatan bahwa FFmpeg tidak ditemukan, pastikan `ffmpeg` dan `ffprobe` tersedia di `PATH` atau berada di folder aplikasi, lalu jalankan ulang.
+- Jika pemrosesan subtitle gagal, pastikan build FFmpeg memiliki dukungan libass/filter `subtitles`. Pemrosesan video juga memerlukan encoder `libx264`.
