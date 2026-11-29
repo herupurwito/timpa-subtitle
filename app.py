@@ -55,6 +55,8 @@ class BlurVideoApp:
         self.worker = None
         self.messages = queue.Queue()
         self.preview_path = None
+        self.subtitle_outline_color = "#000000"
+        self.mirror_video = tk.BooleanVar(value=False)
 
         TEMP_DIR.mkdir(parents=True, exist_ok=True)
         self._build_ui()
@@ -130,6 +132,13 @@ class BlurVideoApp:
         self.blur_label = ttk.Label(settings, text="20")
         self.blur_label.pack(side="left")
         self.blur_value.trace_add("write", self._update_blur_label)
+
+        ttk.Checkbutton(
+            settings,
+            text="Cermin video (horizontal)",
+            variable=self.mirror_video,
+            command=self._on_mirror_changed,
+        ).pack(side="left", padx=(18, 0))
 
         self.lossless = tk.BooleanVar(value=True)
         ttk.Checkbutton(
@@ -216,6 +225,32 @@ class BlurVideoApp:
             borderwidth=1,
         )
         self.subtitle_color_swatch.pack(side="left", padx=(5, 0))
+        ttk.Label(subtitle_style_row, text="Kontur").pack(side="left", padx=(14, 4))
+        self.subtitle_outline_width_value = tk.IntVar(value=2)
+        ttk.Spinbox(
+            subtitle_style_row,
+            from_=0,
+            to=10,
+            increment=1,
+            textvariable=self.subtitle_outline_width_value,
+            state="readonly",
+            width=5,
+            command=self._on_subtitle_style_changed,
+        ).pack(side="left")
+        ttk.Label(subtitle_style_row, text="px").pack(side="left", padx=(4, 6))
+        ttk.Button(
+            subtitle_style_row,
+            text="Warna kontur…",
+            command=self._choose_subtitle_outline_color,
+        ).pack(side="left")
+        self.subtitle_outline_color_swatch = tk.Label(
+            subtitle_style_row,
+            background=self.subtitle_outline_color,
+            width=3,
+            relief="solid",
+            borderwidth=1,
+        )
+        self.subtitle_outline_color_swatch.pack(side="left", padx=(5, 0))
 
         subtitle_position_row = ttk.Frame(subtitle_settings)
         subtitle_position_row.pack(fill="x", pady=(6, 0))
@@ -265,6 +300,15 @@ class BlurVideoApp:
 
     def _update_blur_label(self, *_):
         self.blur_label.configure(text=str(int(float(self.blur_value.get()))))
+        self._refresh_preview()
+
+    def _on_mirror_changed(self):
+        self.status.configure(
+            text="Preview dan video hasil akan dicerminkan secara horizontal."
+        )
+        self.selection = None
+        self.selection_start = None
+        self._draw_preview()
         self._refresh_preview()
 
     def _choose_subtitle(self):
@@ -322,6 +366,17 @@ class BlurVideoApp:
         if color:
             self.subtitle_color = color
             self.subtitle_color_swatch.configure(background=color)
+            self._on_subtitle_style_changed()
+
+    def _choose_subtitle_outline_color(self):
+        _rgb, color = colorchooser.askcolor(
+            color=self.subtitle_outline_color,
+            title="Pilih warna kontur subtitle",
+            parent=self.root,
+        )
+        if color:
+            self.subtitle_outline_color = color
+            self.subtitle_outline_color_swatch.configure(background=color)
             self._on_subtitle_style_changed()
 
     def _on_subtitle_drag_mode_changed(self):
@@ -403,11 +458,17 @@ class BlurVideoApp:
             for index in (1, 3, 5)
         )
         primary_color = f"&H00{blue:02X}{green:02X}{red:02X}"
+        outline_red, outline_green, outline_blue = (
+            int(self.subtitle_outline_color[index:index + 2], 16)
+            for index in (1, 3, 5)
+        )
+        outline_color = f"&H00{outline_blue:02X}{outline_green:02X}{outline_red:02X}"
         style = (
             f"FontName={self._escape_filter_value(font_name)},"
             f"FontSize={font_size},Bold={-1 if self.subtitle_bold_value.get() else 0},"
             f"Italic={-1 if self.subtitle_italic_value.get() else 0},"
-            f"PrimaryColour={primary_color},Outline=2,Shadow=1"
+            f"PrimaryColour={primary_color},OutlineColour={outline_color},"
+            f"Outline={self.subtitle_outline_width_value.get()},Shadow=1"
         )
         return (
             f"subtitles=filename='{filename}':"
@@ -421,15 +482,25 @@ class BlurVideoApp:
             shortest_side = min(width, height)
             radius = min(strength, max(1, shortest_side // 2 - 1))
             chroma_radius = max(0, min(radius, shortest_side // 4 - 1))
-            graph = (
-                f"[0:v]split=2[base][work];"
-                f"[work]crop={width}:{height}:{x}:{y},"
-                f"boxblur=luma_radius={radius}:luma_power=2:"
-                f"chroma_radius={chroma_radius}:chroma_power=2[blurred];"
-                f"[base][blurred]overlay={x}:{y}:shortest=1[outv]"
-            )
+            if self.mirror_video.get():
+                graph = (
+                    "[0:v]hflip[mirrored];"
+                    "[mirrored]split=2[base][work];"
+                    f"[work]crop={width}:{height}:{x}:{y},"
+                    f"boxblur=luma_radius={radius}:luma_power=2:"
+                    f"chroma_radius={chroma_radius}:chroma_power=2[blurred];"
+                    f"[base][blurred]overlay={x}:{y}:shortest=1[outv]"
+                )
+            else:
+                graph = (
+                    "[0:v]split=2[base][work];"
+                    f"[work]crop={width}:{height}:{x}:{y},"
+                    f"boxblur=luma_radius={radius}:luma_power=2:"
+                    f"chroma_radius={chroma_radius}:chroma_power=2[blurred];"
+                    f"[base][blurred]overlay={x}:{y}:shortest=1[outv]"
+                )
         else:
-            graph = "[0:v]null[outv]"
+            graph = "[0:v]hflip[outv]" if self.mirror_video.get() else "[0:v]null[outv]"
 
         output_label = "[outv]"
         subtitle_filter = self._subtitle_filter(subtitle_ass_path)
@@ -780,7 +851,7 @@ class BlurVideoApp:
             messagebox.showinfo("Pilih video", "Pilih video terlebih dahulu.")
             return
         region = self._get_source_region()
-        if not region:
+        if not region and not self.mirror_video.get():
             messagebox.showinfo("Pilih area", "Seret mouse pada video untuk memilih area blur.")
             return
 
@@ -788,7 +859,13 @@ class BlurVideoApp:
             title="Simpan video hasil",
             initialdir=str(self.video_path.parent),
             initialfile=self.video_path.stem + (
-                "_blurred_subtitled.mkv" if self.subtitle_path else "_blurred.mkv"
+                "_mirrored_blurred_subtitled.mkv"
+                if self.mirror_video.get() and self.subtitle_path
+                else "_mirrored_blurred.mkv"
+                if self.mirror_video.get()
+                else "_blurred_subtitled.mkv"
+                if self.subtitle_path
+                else "_blurred.mkv"
             ),
             defaultextension=".mkv",
             filetypes=[("Video Matroska", "*.mkv"), ("Semua file", "*.*")],

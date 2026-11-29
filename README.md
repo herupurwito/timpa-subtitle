@@ -26,9 +26,10 @@ python app.py
 
 1. Klik **Pilih video**. Format yang ditampilkan aplikasi: MP4, MKV, MOV, AVI, WebM, dan M4V.
 2. Geser timeline ke frame yang diinginkan, lalu seret mouse pada preview untuk memilih area blur. Atur **Kekuatan blur** sesuai kebutuhan.
-3. Jika ingin menambahkan subtitle, klik **Pilih file .srt**. Anda dapat memilih font, ukuran (12–72 px), gaya tebal/miring, dan warna. Klik **Hapus** untuk melepas subtitle.
-4. Aktifkan **Atur posisi**, lalu seret tanda bidik ke lokasi subtitle. Tanda bidik menunjukkan titik tengah blok teks. Geser timeline untuk memeriksa subtitle pada waktu yang berbeda.
-5. Periksa preview, klik **Proses video**, lalu pilih lokasi penyimpanan. Proses dapat dibatalkan dengan tombol **Batalkan**.
+3. Aktifkan **Cermin video (horizontal)** jika video harus dibalik kiri-kanan. Pencerminan ditampilkan pada preview dan diterapkan pada video hasil. Fitur ini juga dapat diproses tanpa memilih area blur.
+4. Jika ingin menambahkan subtitle, klik **Pilih file .srt**. Anda dapat memilih font, ukuran (12–72 px), gaya tebal/miring, warna teks, ketebalan kontur (0–10 px), dan warna kontur. Klik **Hapus** untuk melepas subtitle.
+5. Aktifkan **Atur posisi**, lalu seret tanda bidik ke lokasi subtitle. Tanda bidik menunjukkan titik tengah blok teks. Geser timeline untuk memeriksa subtitle pada waktu yang berbeda.
+6. Periksa preview, klik **Proses video**, lalu pilih lokasi penyimpanan. Proses dapat dibatalkan dengan tombol **Batalkan**.
 
 Subtitle dirender langsung ke dalam video, bukan disimpan sebagai track terpisah. Subtitle diletakkan di atas gambar yang sudah diburamkan. Preview dan ekspor menggunakan filter blur serta subtitle yang sama; preview hanya ditampilkan pada ukuran yang lebih kecil, sedangkan hasil akhir juga dipengaruhi pengaturan encoding.
 
