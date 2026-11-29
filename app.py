@@ -173,17 +173,19 @@ class BlurVideoApp:
         subtitle_style_row = ttk.Frame(subtitle_settings)
         subtitle_style_row.pack(fill="x", pady=(6, 0))
         ttk.Label(subtitle_style_row, text="Font").pack(side="left")
-        font_families = sorted(set(tkfont.families(self.root)) | {"Arial"})
+        self.subtitle_font_families = sorted(set(tkfont.families(self.root)) | {"Arial"})
         self.subtitle_font_value = tk.StringVar(value="Arial")
-        self.subtitle_font = ttk.Combobox(
+        self.subtitle_font_button_text = tk.StringVar()
+        self.subtitle_font_style = ttk.Style(self.root)
+        self.subtitle_font_dropdown_open = False
+        self.subtitle_font = ttk.Button(
             subtitle_style_row,
-            textvariable=self.subtitle_font_value,
-            values=font_families,
-            state="readonly",
+            textvariable=self.subtitle_font_button_text,
+            command=self._toggle_subtitle_font_dropdown,
             width=22,
         )
         self.subtitle_font.pack(side="left", padx=(8, 18))
-        self.subtitle_font.bind("<<ComboboxSelected>>", self._on_subtitle_style_changed)
+        self._set_subtitle_font_display(self.subtitle_font_value.get())
         ttk.Label(subtitle_style_row, text="Ukuran (px)").pack(side="left")
         self.subtitle_size_value = tk.IntVar(value=32)
         self.subtitle_size = ttk.Spinbox(
@@ -252,11 +254,60 @@ class BlurVideoApp:
         )
         self.subtitle_outline_color_swatch.pack(side="left", padx=(5, 0))
 
-        subtitle_position_row = ttk.Frame(subtitle_settings)
-        subtitle_position_row.pack(fill="x", pady=(6, 0))
+        self.subtitle_position_row = ttk.Frame(subtitle_settings)
+        self.subtitle_position_row.pack(fill="x", pady=(6, 0))
+        self.subtitle_font_dropdown_panel = ttk.Frame(subtitle_settings, padding=(4, 2))
+        self.subtitle_font_canvas = tk.Canvas(
+            self.subtitle_font_dropdown_panel,
+            height=180,
+            yscrollincrement=24,
+            highlightthickness=1,
+            highlightbackground="#999",
+        )
+        self.subtitle_font_scrollbar = ttk.Scrollbar(
+            self.subtitle_font_dropdown_panel,
+            orient="vertical",
+            command=self.subtitle_font_canvas.yview,
+        )
+        self.subtitle_font_canvas.configure(yscrollcommand=self.subtitle_font_scrollbar.set)
+        self.subtitle_font_canvas.pack(side="left", fill="both", expand=True)
+        self.subtitle_font_scrollbar.pack(side="right", fill="y")
+        self.subtitle_font_list = ttk.Frame(self.subtitle_font_canvas)
+        self.subtitle_font_list_window = self.subtitle_font_canvas.create_window(
+            (0, 0),
+            window=self.subtitle_font_list,
+            anchor="nw",
+        )
+        self.subtitle_font_list.bind("<Configure>", self._update_subtitle_font_scroll_region)
+        self.subtitle_font_canvas.bind("<Configure>", self._resize_subtitle_font_list)
+        self.subtitle_font_canvas.bind("<MouseWheel>", self._scroll_subtitle_fonts)
+        self.subtitle_font_canvas.bind("<Button-4>", self._scroll_subtitle_fonts)
+        self.subtitle_font_canvas.bind("<Button-5>", self._scroll_subtitle_fonts)
+        for family in self.subtitle_font_families:
+            option = tk.Label(
+                self.subtitle_font_list,
+                text=family,
+                font=(family, 10),
+                anchor="w",
+                padx=8,
+                pady=3,
+                cursor="hand2",
+            )
+            option.pack(fill="x")
+            option.bind(
+                "<Button-1>",
+                lambda _event, selected_family=family: self._select_subtitle_font(selected_family),
+            )
+            option.bind("<Enter>", lambda event: event.widget.configure(background="#e8e8e8"))
+            option.bind("<Leave>", lambda event: event.widget.configure(background=self.root.cget("background")))
+            option.bind("<MouseWheel>", self._scroll_subtitle_fonts)
+            option.bind("<Button-4>", self._scroll_subtitle_fonts)
+            option.bind("<Button-5>", self._scroll_subtitle_fonts)
+        self.subtitle_font_dropdown_panel.pack(fill="x", before=self.subtitle_position_row)
+        self.subtitle_font_dropdown_panel.pack_forget()
         self.subtitle_drag_mode = tk.BooleanVar(value=False)
         self.subtitle_drag_checkbox = ttk.Checkbutton(
-            subtitle_position_row,
+            self.subtitle_position_row,
             text="Atur posisi: seret tanda bidik di preview",
             variable=self.subtitle_drag_mode,
             command=self._on_subtitle_drag_mode_changed,
@@ -264,7 +315,7 @@ class BlurVideoApp:
         )
         self.subtitle_drag_checkbox.pack(side="left")
         ttk.Label(
-            subtitle_position_row,
+            self.subtitle_position_row,
             text="Posisi yang dipilih ikut tersimpan di video hasil.",
             foreground="#666",
         ).pack(side="left", padx=(10, 0))
@@ -356,6 +407,56 @@ class BlurVideoApp:
         if self.subtitle_path:
             self.status.configure(text="Memperbarui preview sesuai gaya subtitle…")
             self._refresh_preview()
+
+    def _set_subtitle_font_display(self, family):
+        family_index = self.subtitle_font_families.index(family)
+        style_name = f"SubtitleFont{family_index}.TButton"
+        self.subtitle_font_style.configure(style_name, font=(family, 10))
+        self.subtitle_font.configure(style=style_name)
+        arrow = "▴" if self.subtitle_font_dropdown_open else "▾"
+        self.subtitle_font_button_text.set(f"{family}  {arrow}")
+
+    def _toggle_subtitle_font_dropdown(self):
+        if self.subtitle_font_dropdown_open:
+            self.subtitle_font_dropdown_panel.pack_forget()
+            self.subtitle_font_dropdown_open = False
+        else:
+            self.subtitle_font_dropdown_panel.pack(
+                fill="x",
+                before=self.subtitle_position_row,
+            )
+            self.subtitle_font_dropdown_open = True
+        self._set_subtitle_font_display(self.subtitle_font_value.get())
+
+    def _update_subtitle_font_scroll_region(self, _event=None):
+        self.subtitle_font_canvas.configure(
+            scrollregion=self.subtitle_font_canvas.bbox("all")
+        )
+
+    def _resize_subtitle_font_list(self, event):
+        self.subtitle_font_canvas.itemconfigure(
+            self.subtitle_font_list_window,
+            width=event.width,
+        )
+
+    def _scroll_subtitle_fonts(self, event):
+        if getattr(event, "num", None) == 4:
+            amount = -1
+        elif getattr(event, "num", None) == 5:
+            amount = 1
+        else:
+            amount = -1 if event.delta > 0 else 1
+            amount *= max(1, abs(event.delta) // 120)
+        self.subtitle_font_canvas.yview_scroll(amount, "units")
+        return "break"
+
+    def _select_subtitle_font(self, family):
+        self.subtitle_font_value.set(family)
+        if self.subtitle_font_dropdown_open:
+            self.subtitle_font_dropdown_panel.pack_forget()
+            self.subtitle_font_dropdown_open = False
+        self._set_subtitle_font_display(family)
+        self._on_subtitle_style_changed()
 
     def _choose_subtitle_color(self):
         _rgb, color = colorchooser.askcolor(
