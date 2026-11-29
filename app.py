@@ -140,7 +140,7 @@ class BlurVideoApp:
             command=self._on_mirror_changed,
         ).pack(side="left", padx=(18, 0))
 
-        self.lossless = tk.BooleanVar(value=True)
+        self.lossless = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             settings,
             text="Lossless (kualitas sama, ukuran file bisa lebih besar)",
@@ -228,7 +228,7 @@ class BlurVideoApp:
         )
         self.subtitle_color_swatch.pack(side="left", padx=(5, 0))
         ttk.Label(subtitle_style_row, text="Kontur").pack(side="left", padx=(14, 4))
-        self.subtitle_outline_width_value = tk.IntVar(value=2)
+        self.subtitle_outline_width_value = tk.IntVar(value=1)
         ttk.Spinbox(
             subtitle_style_row,
             from_=0,
