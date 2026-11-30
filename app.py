@@ -338,13 +338,13 @@ class BlurVideoApp:
 
         self.status = ttk.Label(
             outer,
-            text="Seret mouse pada video untuk menentukan area yang diblur.",
+            text="Seret mouse pada video untuk memilih area blur (opsional), atau tambahkan subtitle.",
             foreground="#555",
         )
         self.status.pack(anchor="w", pady=(8, 0))
         ttk.Label(
             outer,
-            text="Catatan: blur dan subtitle memerlukan encode ulang. Lossless menjaga frame hasil filter tanpa kehilangan kualitas, tetapi ukuran file dapat bertambah.",
+            text="Catatan: blur, subtitle, dan pencerminan memerlukan encode ulang. Lossless menjaga frame hasil filter tanpa kehilangan kualitas, tetapi ukuran file dapat bertambah.",
             foreground="#666",
             wraplength=860,
         ).pack(anchor="w", pady=(4, 0))
@@ -387,7 +387,9 @@ class BlurVideoApp:
             self.subtitle_label.configure(text=self.subtitle_path.name, foreground="")
             self.clear_subtitle_button.configure(state="normal")
             self.subtitle_drag_checkbox.configure(state="normal")
-            self.status.configure(text="Subtitle siap. Teks diterapkan di atas blur saat video diproses.")
+            self.status.configure(
+                text="Subtitle siap. Blur area opsional; subtitle akan ditambahkan saat video diproses."
+            )
             self._draw_preview()
             self._refresh_preview()
 
@@ -487,7 +489,9 @@ class BlurVideoApp:
         else:
             self.subtitle_dragging = False
             self.canvas.configure(cursor="crosshair")
-            self.status.configure(text="Seret mouse pada video untuk menentukan area yang diblur.")
+            self.status.configure(
+                text="Seret mouse untuk memilih area blur (opsional), atau tambahkan subtitle."
+            )
         self._draw_preview()
 
     def _refresh_preview(self):
@@ -706,7 +710,9 @@ class BlurVideoApp:
             self.video_label.configure(
                 text=f"{path.name}  •  {self.video_width} × {self.video_height}  •  {self._format_duration(self.duration)}"
             )
-            self.status.configure(text="Seret mouse pada video untuk menentukan area yang diblur.")
+            self.status.configure(
+                text="Seret mouse untuk memilih area blur (opsional), atau tambahkan subtitle."
+            )
             self._draw_preview()
         except (OSError, subprocess.CalledProcessError, KeyError, ValueError, json.JSONDecodeError) as error:
             detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)
@@ -952,22 +958,24 @@ class BlurVideoApp:
             messagebox.showinfo("Pilih video", "Pilih video terlebih dahulu.")
             return
         region = self._get_source_region()
-        if not region and not self.mirror_video.get():
-            messagebox.showinfo("Pilih area", "Seret mouse pada video untuk memilih area blur.")
+        if not region and not self.mirror_video.get() and not self.subtitle_path:
+            messagebox.showinfo(
+                "Pilih efek",
+                "Pilih area blur, tambahkan subtitle, atau aktifkan pencerminan video.",
+            )
             return
 
+        output_suffix = []
+        if self.mirror_video.get():
+            output_suffix.append("mirrored")
+        if region:
+            output_suffix.append("blurred")
+        if self.subtitle_path:
+            output_suffix.append("subtitled")
         output_path = filedialog.asksaveasfilename(
             title="Simpan video hasil",
             initialdir=str(self.video_path.parent),
-            initialfile=self.video_path.stem + (
-                "_mirrored_blurred_subtitled.mkv"
-                if self.mirror_video.get() and self.subtitle_path
-                else "_mirrored_blurred.mkv"
-                if self.mirror_video.get()
-                else "_blurred_subtitled.mkv"
-                if self.subtitle_path
-                else "_blurred.mkv"
-            ),
+            initialfile=f"{self.video_path.stem}_{'_'.join(output_suffix)}.mkv",
             defaultextension=".mkv",
             filetypes=[("Video Matroska", "*.mkv"), ("Semua file", "*.*")],
         )
