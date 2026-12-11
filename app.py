@@ -38,6 +38,10 @@ class BlurVideoApp:
         self.subtitle_ass_content = None
         self.subtitle_position = (0.5, 0.88)
         self.subtitle_dragging = False
+        self.subtitle_horizontal_center = tk.BooleanVar(value=False)
+        self.watermark_position = (0.9, 0.12)
+        self.watermark_dragging = False
+        self.watermark_horizontal_center = tk.BooleanVar(value=False)
         self.video_width = 0
         self.video_height = 0
         self.duration = 0.0
@@ -57,10 +61,14 @@ class BlurVideoApp:
         self.preview_path = None
         self.subtitle_outline_color = "#000000"
         self.mirror_video = tk.BooleanVar(value=False)
+        self.watermark_text_value = tk.StringVar()
+        self.watermark_font_value = tk.StringVar(value="Arial")
+        self.watermark_opacity_value = tk.DoubleVar(value=50)
+        self.watermark_drag_mode = tk.BooleanVar(value=False)
 
         TEMP_DIR.mkdir(parents=True, exist_ok=True)
         self._build_ui()
-        self.canvas.bind("<Configure>", self._draw_preview)
+        self.canvas.bind("<Configure>", self._on_preview_canvas_configure)
         self.root.protocol("WM_DELETE_WINDOW", self._close)
         self._check_messages()
 
@@ -87,10 +95,41 @@ class BlurVideoApp:
         self.video_label = ttk.Label(outer, text="Pilih video untuk memulai", foreground="#666")
         self.video_label.pack(anchor="w", pady=(8, 10))
 
-        preview_frame = ttk.Frame(outer)
-        preview_frame.pack(fill="both", expand=True)
+        panels = ttk.Frame(outer)
+        panels.pack(fill="both", expand=True)
+        panels.grid_columnconfigure(0, weight=3, uniform="main-panels")
+        panels.grid_columnconfigure(1, weight=2, uniform="main-panels")
+        panels.grid_rowconfigure(0, weight=1)
+
+        controls_panel = ttk.Frame(panels)
+        controls_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        preview_panel = ttk.Frame(panels)
+        preview_panel.grid(row=0, column=1, sticky="nsew")
+
+        controls_scroll_frame = ttk.Frame(controls_panel)
+        controls_scroll_frame.pack(fill="both", expand=True)
+        self.controls_canvas = tk.Canvas(controls_scroll_frame, highlightthickness=0)
+        self.controls_scrollbar = ttk.Scrollbar(
+            controls_scroll_frame,
+            orient="vertical",
+            command=self.controls_canvas.yview,
+        )
+        self.controls_canvas.configure(yscrollcommand=self.controls_scrollbar.set)
+        self.controls_canvas.pack(side="left", fill="both", expand=True)
+        self.controls_scrollbar.pack(side="right", fill="y")
+        self.controls_content = ttk.Frame(self.controls_canvas)
+        self.controls_content_window = self.controls_canvas.create_window(
+            (0, 0),
+            window=self.controls_content,
+            anchor="nw",
+        )
+        self.controls_content.bind("<Configure>", self._update_controls_scroll_region)
+        self.controls_canvas.bind("<Configure>", self._resize_controls_content)
+        self.root.bind_all("<MouseWheel>", self._scroll_controls)
+
+        ttk.Label(preview_panel, text="Preview video").pack(anchor="w", pady=(0, 6))
         self.canvas = tk.Canvas(
-            preview_frame,
+            preview_panel,
             background="#17191d",
             highlightthickness=0,
             cursor="crosshair",
@@ -100,9 +139,8 @@ class BlurVideoApp:
         self.canvas.bind("<B1-Motion>", self._update_selection)
         self.canvas.bind("<ButtonRelease-1>", self._finish_selection)
 
-        timeline = ttk.Frame(outer)
+        timeline = ttk.Frame(preview_panel)
         timeline.pack(fill="x", pady=(8, 0))
-        ttk.Label(timeline, text="Posisi preview").pack(side="left")
         self.timeline_value = tk.DoubleVar(value=0.0)
         self.timeline = ttk.Scale(
             timeline,
@@ -113,42 +151,50 @@ class BlurVideoApp:
             command=self._on_timeline_changed,
             state="disabled",
         )
-        self.timeline.pack(side="left", fill="x", expand=True, padx=10)
-        self.timeline_time_label = ttk.Label(timeline, text="00:00.00 / 00:00.00", width=22)
-        self.timeline_time_label.pack(side="right")
+        self.timeline.pack(side="left", fill="x", expand=True)
+        self.timeline_time_label = ttk.Label(timeline, text="00:00.00 / 00:00.00", width=18)
+        self.timeline_time_label.pack(side="right", padx=(8, 0))
 
-        settings = ttk.Frame(outer)
-        settings.pack(fill="x", pady=(12, 0))
-        ttk.Label(settings, text="Kekuatan blur").pack(side="left")
+        settings = ttk.Frame(self.controls_content)
+        settings.pack(fill="x", pady=(0, 10))
+        blur_row = ttk.Frame(settings)
+        blur_row.pack(fill="x")
+        ttk.Label(blur_row, text="Kekuatan blur").pack(side="left")
         self.blur_value = tk.IntVar(value=20)
         ttk.Scale(
-            settings,
+            blur_row,
             from_=5,
             to=40,
             variable=self.blur_value,
             orient="horizontal",
-            length=220,
-        ).pack(side="left", padx=10)
-        self.blur_label = ttk.Label(settings, text="20")
+            length=180,
+        ).pack(side="left", padx=10, fill="x", expand=True)
+        self.blur_label = ttk.Label(blur_row, text="20")
         self.blur_label.pack(side="left")
         self.blur_value.trace_add("write", self._update_blur_label)
 
+        toggle_row = ttk.Frame(settings)
+        toggle_row.pack(fill="x", pady=(4, 0))
         ttk.Checkbutton(
-            settings,
+            toggle_row,
             text="Cermin video (horizontal)",
             variable=self.mirror_video,
             command=self._on_mirror_changed,
-        ).pack(side="left", padx=(18, 0))
+        ).pack(side="left")
 
         self.lossless = tk.BooleanVar(value=False)
         ttk.Checkbutton(
-            settings,
+            toggle_row,
             text="Lossless (kualitas sama, ukuran file bisa lebih besar)",
             variable=self.lossless,
-        ).pack(side="left", padx=(18, 0))
+        ).pack(side="left", padx=(10, 0))
 
-        subtitle_settings = ttk.LabelFrame(outer, text="Subtitle SRT", padding=(8, 6))
-        subtitle_settings.pack(fill="x", pady=(12, 0))
+        subtitle_settings = ttk.LabelFrame(
+            self.controls_content,
+            text="Subtitle SRT",
+            padding=(8, 6),
+        )
+        subtitle_settings.pack(fill="x", pady=(0, 10))
         subtitle_file_row = ttk.Frame(subtitle_settings)
         subtitle_file_row.pack(fill="x")
         ttk.Button(
@@ -170,26 +216,29 @@ class BlurVideoApp:
         )
         self.clear_subtitle_button.pack(side="right")
 
-        subtitle_style_row = ttk.Frame(subtitle_settings)
-        subtitle_style_row.pack(fill="x", pady=(6, 0))
-        ttk.Label(subtitle_style_row, text="Font").pack(side="left")
+        subtitle_font_row = ttk.Frame(subtitle_settings)
+        subtitle_font_row.pack(fill="x", pady=(6, 0))
+        ttk.Label(subtitle_font_row, text="Font").pack(side="left")
         self.subtitle_font_families = sorted(set(tkfont.families(self.root)) | {"Arial"})
         self.subtitle_font_value = tk.StringVar(value="Arial")
         self.subtitle_font_button_text = tk.StringVar()
         self.subtitle_font_style = ttk.Style(self.root)
         self.subtitle_font_dropdown_open = False
         self.subtitle_font = ttk.Button(
-            subtitle_style_row,
+            subtitle_font_row,
             textvariable=self.subtitle_font_button_text,
             command=self._toggle_subtitle_font_dropdown,
-            width=22,
+            width=18,
         )
-        self.subtitle_font.pack(side="left", padx=(8, 18))
+        self.subtitle_font.pack(side="left", padx=(8, 12))
         self._set_subtitle_font_display(self.subtitle_font_value.get())
-        ttk.Label(subtitle_style_row, text="Ukuran (px)").pack(side="left")
+
+        subtitle_controls_row = ttk.Frame(subtitle_settings)
+        subtitle_controls_row.pack(fill="x", pady=(6, 0))
+        ttk.Label(subtitle_controls_row, text="Ukuran").pack(side="left")
         self.subtitle_size_value = tk.IntVar(value=32)
         self.subtitle_size = ttk.Spinbox(
-            subtitle_style_row,
+            subtitle_controls_row,
             from_=12,
             to=72,
             increment=2,
@@ -198,39 +247,42 @@ class BlurVideoApp:
             width=5,
             command=self._on_subtitle_style_changed,
         )
-        self.subtitle_size.pack(side="left", padx=(8, 14))
+        self.subtitle_size.pack(side="left", padx=(8, 10))
         self.subtitle_bold_value = tk.BooleanVar(value=False)
         ttk.Checkbutton(
-            subtitle_style_row,
+            subtitle_controls_row,
             text="Tebal",
             variable=self.subtitle_bold_value,
             command=self._on_subtitle_style_changed,
-        ).pack(side="left", padx=(0, 8))
+        ).pack(side="left", padx=(0, 4))
         self.subtitle_italic_value = tk.BooleanVar(value=False)
         ttk.Checkbutton(
-            subtitle_style_row,
+            subtitle_controls_row,
             text="Miring",
             variable=self.subtitle_italic_value,
             command=self._on_subtitle_style_changed,
-        ).pack(side="left", padx=(0, 10))
+        ).pack(side="left")
+
+        subtitle_appearance_row = ttk.Frame(subtitle_settings)
+        subtitle_appearance_row.pack(fill="x", pady=(6, 0))
         self.subtitle_color = "#FFFFFF"
         ttk.Button(
-            subtitle_style_row,
+            subtitle_appearance_row,
             text="Warna…",
             command=self._choose_subtitle_color,
         ).pack(side="left")
         self.subtitle_color_swatch = tk.Label(
-            subtitle_style_row,
+            subtitle_appearance_row,
             background=self.subtitle_color,
             width=3,
             relief="solid",
             borderwidth=1,
         )
-        self.subtitle_color_swatch.pack(side="left", padx=(5, 0))
-        ttk.Label(subtitle_style_row, text="Kontur").pack(side="left", padx=(14, 4))
+        self.subtitle_color_swatch.pack(side="left", padx=(5, 10))
+        ttk.Label(subtitle_appearance_row, text="Kontur").pack(side="left", padx=(0, 4))
         self.subtitle_outline_width_value = tk.IntVar(value=1)
         ttk.Spinbox(
-            subtitle_style_row,
+            subtitle_appearance_row,
             from_=0,
             to=10,
             increment=1,
@@ -239,14 +291,14 @@ class BlurVideoApp:
             width=5,
             command=self._on_subtitle_style_changed,
         ).pack(side="left")
-        ttk.Label(subtitle_style_row, text="px").pack(side="left", padx=(4, 6))
+        ttk.Label(subtitle_appearance_row, text="px").pack(side="left", padx=(4, 6))
         ttk.Button(
-            subtitle_style_row,
+            subtitle_appearance_row,
             text="Warna kontur…",
             command=self._choose_subtitle_outline_color,
         ).pack(side="left")
         self.subtitle_outline_color_swatch = tk.Label(
-            subtitle_style_row,
+            subtitle_appearance_row,
             background=self.subtitle_outline_color,
             width=3,
             relief="solid",
@@ -314,14 +366,141 @@ class BlurVideoApp:
             state="disabled",
         )
         self.subtitle_drag_checkbox.pack(side="left")
-        ttk.Label(
+        self.subtitle_horizontal_center_checkbox = ttk.Checkbutton(
             self.subtitle_position_row,
-            text="Posisi yang dipilih ikut tersimpan di video hasil.",
+            text="Horizontal center",
+            variable=self.subtitle_horizontal_center,
+            command=self._on_subtitle_horizontal_center_changed,
+            state="disabled",
+        )
+        self.subtitle_horizontal_center_checkbox.pack(side="left", padx=(12, 0))
+        ttk.Label(
+            subtitle_settings,
+            text="Posisi tersimpan di hasil.",
             foreground="#666",
-        ).pack(side="left", padx=(10, 0))
+        ).pack(anchor="w", padx=(8, 0), pady=(2, 0))
 
-        actions = ttk.Frame(outer)
-        actions.pack(fill="x", pady=(12, 0))
+        watermark_settings = ttk.LabelFrame(
+            self.controls_content,
+            text="Watermark",
+            padding=(8, 6),
+        )
+        watermark_settings.pack(fill="x")
+        watermark_text_row = ttk.Frame(watermark_settings)
+        watermark_text_row.pack(fill="x")
+        ttk.Label(watermark_text_row, text="Teks").pack(side="left")
+        self.watermark_text_entry = ttk.Entry(
+            watermark_text_row,
+            textvariable=self.watermark_text_value,
+        )
+        self.watermark_text_entry.pack(side="left", fill="x", expand=True, padx=(8, 0))
+        self.watermark_text_value.trace_add("write", self._on_watermark_text_changed)
+
+        watermark_style_row = ttk.Frame(watermark_settings)
+        watermark_style_row.pack(fill="x", pady=(6, 0))
+        ttk.Label(watermark_style_row, text="Font").pack(side="left")
+        self.watermark_font_dropdown_open = False
+        self.watermark_font_button_text = tk.StringVar()
+        self.watermark_font_style = ttk.Style(self.root)
+        self.watermark_font = ttk.Button(
+            watermark_style_row,
+            textvariable=self.watermark_font_button_text,
+            command=self._toggle_watermark_font_dropdown,
+            width=20,
+        )
+        self.watermark_font.pack(side="left", padx=(8, 12))
+        self._set_watermark_font_display(self.watermark_font_value.get())
+
+        watermark_opacity_row = ttk.Frame(watermark_settings)
+        watermark_opacity_row.pack(fill="x", pady=(6, 0))
+        ttk.Label(watermark_opacity_row, text="Opasitas").pack(side="left")
+        self.watermark_opacity_scale = ttk.Scale(
+            watermark_opacity_row,
+            from_=0,
+            to=100,
+            variable=self.watermark_opacity_value,
+            orient="horizontal",
+            length=120,
+            command=self._on_watermark_opacity_changed,
+        )
+        self.watermark_opacity_scale.pack(side="left", padx=(8, 4), fill="x", expand=True)
+        self.watermark_opacity_label = ttk.Label(watermark_opacity_row, text="50%")
+        self.watermark_opacity_label.pack(side="left")
+
+        self.watermark_font_dropdown_panel = ttk.Frame(watermark_settings, padding=(4, 2))
+        self.watermark_font_canvas = tk.Canvas(
+            self.watermark_font_dropdown_panel,
+            height=180,
+            yscrollincrement=24,
+            highlightthickness=1,
+            highlightbackground="#999",
+        )
+        self.watermark_font_scrollbar = ttk.Scrollbar(
+            self.watermark_font_dropdown_panel,
+            orient="vertical",
+            command=self.watermark_font_canvas.yview,
+        )
+        self.watermark_font_canvas.configure(yscrollcommand=self.watermark_font_scrollbar.set)
+        self.watermark_font_canvas.pack(side="left", fill="both", expand=True)
+        self.watermark_font_scrollbar.pack(side="right", fill="y")
+        self.watermark_font_list = ttk.Frame(self.watermark_font_canvas)
+        self.watermark_font_list_window = self.watermark_font_canvas.create_window(
+            (0, 0),
+            window=self.watermark_font_list,
+            anchor="nw",
+        )
+        self.watermark_font_list.bind("<Configure>", self._update_watermark_font_scroll_region)
+        self.watermark_font_canvas.bind("<Configure>", self._resize_watermark_font_list)
+        self.watermark_font_canvas.bind("<MouseWheel>", self._scroll_watermark_fonts)
+        self.watermark_font_canvas.bind("<Button-4>", self._scroll_watermark_fonts)
+        self.watermark_font_canvas.bind("<Button-5>", self._scroll_watermark_fonts)
+        self.watermark_font_options = []
+        for family in self.subtitle_font_families:
+            option = tk.Label(
+                self.watermark_font_list,
+                text="",
+                font=(family, 10),
+                anchor="w",
+                padx=8,
+                pady=3,
+                cursor="hand2",
+            )
+            option.pack(fill="x")
+            option.bind(
+                "<Button-1>",
+                lambda _event, selected_family=family: self._select_watermark_font(selected_family),
+            )
+            option.bind("<Enter>", lambda event: event.widget.configure(background="#e8e8e8"))
+            option.bind("<Leave>", lambda event: event.widget.configure(background=self.root.cget("background")))
+            option.bind("<MouseWheel>", self._scroll_watermark_fonts)
+            option.bind("<Button-4>", self._scroll_watermark_fonts)
+            option.bind("<Button-5>", self._scroll_watermark_fonts)
+            self.watermark_font_options.append((family, option))
+        self._update_watermark_font_samples()
+        self.watermark_font_dropdown_panel.pack(fill="x", before=watermark_opacity_row)
+        self.watermark_font_dropdown_panel.pack_forget()
+
+        watermark_position_row = ttk.Frame(watermark_settings)
+        watermark_position_row.pack(fill="x", pady=(6, 0))
+        self.watermark_position_checkbox = ttk.Checkbutton(
+            watermark_position_row,
+            text="Atur posisi: seret tanda bidik di preview",
+            variable=self.watermark_drag_mode,
+            command=self._on_watermark_drag_mode_changed,
+            state="disabled",
+        )
+        self.watermark_position_checkbox.pack(side="left")
+        self.watermark_horizontal_center_checkbox = ttk.Checkbutton(
+            watermark_position_row,
+            text="Horizontal center",
+            variable=self.watermark_horizontal_center,
+            command=self._on_watermark_horizontal_center_changed,
+            state="disabled",
+        )
+        self.watermark_horizontal_center_checkbox.pack(side="left", padx=(12, 0))
+
+        actions = ttk.Frame(controls_panel)
+        actions.pack(fill="x", pady=(10, 0))
         self.process_button = ttk.Button(actions, text="Proses video", command=self._start_processing)
         self.process_button.pack(side="left")
         self.cancel_button = ttk.Button(
@@ -337,17 +516,47 @@ class BlurVideoApp:
         self.progress_label.pack(side="right")
 
         self.status = ttk.Label(
-            outer,
-            text="Seret mouse pada video untuk memilih area blur (opsional), atau tambahkan subtitle.",
+            controls_panel,
+            text="Seret mouse pada video untuk memilih area blur, atau tambahkan subtitle dan watermark.",
             foreground="#555",
+            wraplength=500,
         )
         self.status.pack(anchor="w", pady=(8, 0))
         ttk.Label(
-            outer,
-            text="Catatan: blur, subtitle, dan pencerminan memerlukan encode ulang. Lossless menjaga frame hasil filter tanpa kehilangan kualitas, tetapi ukuran file dapat bertambah.",
+            controls_panel,
+            text="Catatan: blur, watermark, subtitle, dan pencerminan memerlukan encode ulang. Lossless menjaga frame hasil filter tanpa kehilangan kualitas, tetapi ukuran file dapat bertambah.",
             foreground="#666",
-            wraplength=860,
+            wraplength=500,
         ).pack(anchor="w", pady=(4, 0))
+
+    def _update_controls_scroll_region(self, _event=None):
+        self.controls_canvas.configure(
+            scrollregion=self.controls_canvas.bbox("all")
+        )
+
+    def _resize_controls_content(self, event):
+        self.controls_canvas.itemconfigure(
+            self.controls_content_window,
+            width=event.width,
+        )
+
+    def _scroll_controls(self, event):
+        pointer_x, pointer_y = self.root.winfo_pointerxy()
+        left = self.controls_canvas.winfo_rootx()
+        top = self.controls_canvas.winfo_rooty()
+        right = left + self.controls_canvas.winfo_width()
+        bottom = top + self.controls_canvas.winfo_height()
+        if not (left <= pointer_x <= right and top <= pointer_y <= bottom):
+            return
+        if getattr(event, "num", None) == 4:
+            amount = -1
+        elif getattr(event, "num", None) == 5:
+            amount = 1
+        else:
+            amount = -1 if event.delta > 0 else 1
+            amount *= max(1, abs(event.delta) // 120)
+        self.controls_canvas.yview_scroll(amount, "units")
+        return "break"
 
     def _update_blur_label(self, *_):
         self.blur_label.configure(text=str(int(float(self.blur_value.get()))))
@@ -387,6 +596,7 @@ class BlurVideoApp:
             self.subtitle_label.configure(text=self.subtitle_path.name, foreground="")
             self.clear_subtitle_button.configure(state="normal")
             self.subtitle_drag_checkbox.configure(state="normal")
+            self.subtitle_horizontal_center_checkbox.configure(state="normal")
             self.status.configure(
                 text="Subtitle siap. Blur area opsional; subtitle akan ditambahkan saat video diproses."
             )
@@ -397,11 +607,13 @@ class BlurVideoApp:
         self.subtitle_path = None
         self.subtitle_ass_content = None
         self.subtitle_drag_mode.set(False)
+        self.subtitle_horizontal_center.set(False)
         self.subtitle_dragging = False
         self.canvas.configure(cursor="crosshair")
         self.subtitle_label.configure(text="Belum ada file subtitle", foreground="#666")
         self.clear_subtitle_button.configure(state="disabled")
         self.subtitle_drag_checkbox.configure(state="disabled")
+        self.subtitle_horizontal_center_checkbox.configure(state="disabled")
         self._draw_preview()
         self._refresh_preview()
 
@@ -460,6 +672,63 @@ class BlurVideoApp:
         self._set_subtitle_font_display(family)
         self._on_subtitle_style_changed()
 
+    def _set_watermark_font_display(self, family):
+        family_index = self.subtitle_font_families.index(family)
+        style_name = f"WatermarkFont{family_index}.TButton"
+        self.watermark_font_style.configure(style_name, font=(family, 10))
+        self.watermark_font.configure(style=style_name)
+        arrow = "▴" if self.watermark_font_dropdown_open else "▾"
+        self.watermark_font_button_text.set(f"{family}  {arrow}")
+
+    def _toggle_watermark_font_dropdown(self):
+        if self.watermark_font_dropdown_open:
+            self.watermark_font_dropdown_panel.pack_forget()
+            self.watermark_font_dropdown_open = False
+        else:
+            self.watermark_font_dropdown_panel.pack(
+                fill="x",
+                before=self.watermark_opacity_scale.master,
+            )
+            self.watermark_font_dropdown_open = True
+        self._set_watermark_font_display(self.watermark_font_value.get())
+
+    def _update_watermark_font_samples(self):
+        sample = self.watermark_text_value.get().strip() or "Watermark"
+        if len(sample) > 24:
+            sample = sample[:21] + "..."
+        for family, option in self.watermark_font_options:
+            option.configure(text=f"{family}   {sample}")
+
+    def _update_watermark_font_scroll_region(self, _event=None):
+        self.watermark_font_canvas.configure(
+            scrollregion=self.watermark_font_canvas.bbox("all")
+        )
+
+    def _resize_watermark_font_list(self, event):
+        self.watermark_font_canvas.itemconfigure(
+            self.watermark_font_list_window,
+            width=event.width,
+        )
+
+    def _scroll_watermark_fonts(self, event):
+        if getattr(event, "num", None) == 4:
+            amount = -1
+        elif getattr(event, "num", None) == 5:
+            amount = 1
+        else:
+            amount = -1 if event.delta > 0 else 1
+            amount *= max(1, abs(event.delta) // 120)
+        self.watermark_font_canvas.yview_scroll(amount, "units")
+        return "break"
+
+    def _select_watermark_font(self, family):
+        self.watermark_font_value.set(family)
+        if self.watermark_font_dropdown_open:
+            self.watermark_font_dropdown_panel.pack_forget()
+            self.watermark_font_dropdown_open = False
+        self._set_watermark_font_display(family)
+        self._on_watermark_style_changed()
+
     def _choose_subtitle_color(self):
         _rgb, color = colorchooser.askcolor(
             color=self.subtitle_color,
@@ -484,15 +753,78 @@ class BlurVideoApp:
 
     def _on_subtitle_drag_mode_changed(self):
         if self.subtitle_drag_mode.get():
+            self.watermark_drag_mode.set(False)
             self.canvas.configure(cursor="fleur")
             self.status.configure(text="Seret tanda bidik ke titik tengah subtitle.")
         else:
             self.subtitle_dragging = False
-            self.canvas.configure(cursor="crosshair")
-            self.status.configure(
-                text="Seret mouse untuk memilih area blur (opsional), atau tambahkan subtitle."
+            self.canvas.configure(
+                cursor="fleur" if self.watermark_drag_mode.get() else "crosshair"
             )
+            self.status.configure(text="Seret tanda bidik watermark atau pilih area blur.")
         self._draw_preview()
+
+    def _on_subtitle_horizontal_center_changed(self):
+        if self.subtitle_horizontal_center.get():
+            self.subtitle_position = (0.5, self.subtitle_position[1])
+        self._draw_preview()
+        self._refresh_preview()
+
+    def _on_watermark_text_changed(self, *_):
+        self._update_watermark_font_samples()
+        has_text = bool(self.watermark_text_value.get().strip())
+        self.watermark_position_checkbox.configure(
+            state="normal" if has_text else "disabled"
+        )
+        self.watermark_horizontal_center_checkbox.configure(
+            state="normal" if has_text else "disabled"
+        )
+        if not has_text:
+            self.watermark_drag_mode.set(False)
+            self.watermark_horizontal_center.set(False)
+            self.watermark_dragging = False
+            self.canvas.configure(
+                cursor="fleur" if self.subtitle_drag_mode.get() else "crosshair"
+            )
+        self._refresh_preview()
+
+    def _on_watermark_style_changed(self, _event=None):
+        self._refresh_preview()
+
+    def _on_watermark_opacity_changed(self, value):
+        self.watermark_opacity_label.configure(text=f"{round(float(value))}%")
+        self._refresh_preview()
+
+    def _on_watermark_drag_mode_changed(self):
+        if self.watermark_drag_mode.get():
+            self.subtitle_drag_mode.set(False)
+            self.canvas.configure(cursor="fleur")
+            self.status.configure(text="Seret tanda bidik ke posisi watermark.")
+        else:
+            self.watermark_dragging = False
+            self.canvas.configure(
+                cursor="fleur" if self.subtitle_drag_mode.get() else "crosshair"
+            )
+            self.status.configure(text="Seret mouse untuk memilih area blur.")
+        self._draw_preview()
+
+    def _on_watermark_horizontal_center_changed(self):
+        if self.watermark_horizontal_center.get():
+            self.watermark_position = (0.5, self.watermark_position[1])
+        self._draw_preview()
+        self._refresh_preview()
+
+    def _set_watermark_position(self, point):
+        if not self.preview:
+            return
+        self.watermark_position = (
+            0.5
+            if self.watermark_horizontal_center.get()
+            else max(0.0, min(point[0] / self.preview.width(), 1.0)),
+            max(0.0, min(point[1] / self.preview.height(), 1.0)),
+        )
+        self._draw_preview()
+        self._refresh_preview()
 
     def _refresh_preview(self):
         if self.video_path and self.duration:
@@ -580,7 +912,53 @@ class BlurVideoApp:
             f"force_style={self._escape_filter_value(style)}"
         )
 
-    def _build_filter_graph(self, region, subtitle_ass_path, preview=False):
+    def _write_watermark_ass(self):
+        text = self.watermark_text_value.get()
+        if not text.strip() or not self.video_width or not self.video_height:
+            return None
+
+        opacity = max(0.0, min(float(self.watermark_opacity_value.get()), 100.0))
+        alpha = round((100 - opacity) * 255 / 100)
+        font_size = max(12, round(self.video_height * 0.04))
+        x = round(self.watermark_position[0] * self.video_width)
+        y = round(self.watermark_position[1] * self.video_height)
+        end_time = max(0.01, self.duration)
+        hours = int(end_time // 3600)
+        minutes = int(end_time % 3600 // 60)
+        seconds = end_time % 60
+        ass_text = (
+            text.replace("\\", "\\\\")
+            .replace("{", r"\{")
+            .replace("}", r"\}")
+            .replace("\r\n", r"\N")
+            .replace("\r", "")
+            .replace("\n", r"\N")
+        )
+        content = (
+            "[Script Info]\n"
+            "ScriptType: v4.00+\n"
+            f"PlayResX: {self.video_width}\n"
+            f"PlayResY: {self.video_height}\n"
+            "ScaledBorderAndShadow: yes\n"
+            "\n[V4+ Styles]\n"
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
+            "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
+            "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+            "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            f"Style: Watermark,{self.watermark_font_value.get()},{font_size},"
+            f"&H{alpha:02X}FFFFFF,&H000000FF,&H00000000,&H00000000,"
+            "0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1\n"
+            "\n[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, "
+            "MarginV, Effect, Text\n"
+            f"Dialogue: 0,0:00:00.00,{hours}:{minutes:02d}:{seconds:05.2f},"
+            f"Watermark,,0,0,0,,{{\\an5\\pos({x},{y})}}{ass_text}\n"
+        )
+        ass_path = TEMP_DIR / f"watermark_{uuid.uuid4().hex}.ass"
+        ass_path.write_text(content, encoding="utf-8")
+        return ass_path
+
+    def _build_filter_graph(self, region, subtitle_ass_path, watermark_ass_path=None, preview=False):
         if region:
             x, y, width, height = region
             strength = int(float(self.blur_value.get()))
@@ -608,13 +986,20 @@ class BlurVideoApp:
             graph = "[0:v]hflip[outv]" if self.mirror_video.get() else "[0:v]null[outv]"
 
         output_label = "[outv]"
+        if watermark_ass_path:
+            filename = watermark_ass_path.as_posix().replace(":", "\\:")
+            filename = filename.replace("'", "'\\''")
+            graph += f";{output_label}subtitles=filename='{filename}'[watermarked]"
+            output_label = "[watermarked]"
         subtitle_filter = self._subtitle_filter(subtitle_ass_path)
         if subtitle_filter:
-            graph += f";[outv]{subtitle_filter}[subtitled]"
+            graph += f";{output_label}{subtitle_filter}[subtitled]"
             output_label = "[subtitled]"
         if preview:
+            preview_width = max(1, self.canvas.winfo_width() - 16)
+            preview_height = max(1, self.canvas.winfo_height() - 16)
             graph += (
-                f";{output_label}scale=640:360:"
+                f";{output_label}scale={preview_width}:{preview_height}:"
                 "force_original_aspect_ratio=decrease[preview]"
             )
             output_label = "[preview]"
@@ -679,9 +1064,17 @@ class BlurVideoApp:
             self.preview_request += 1
             preview_path = self._new_preview_path(self.preview_request)
             self.preview_files.add(preview_path)
-            subtitle_ass_path = self._write_positioned_ass()
-            graph, output_label = self._build_filter_graph(None, subtitle_ass_path, preview=True)
+            subtitle_ass_path = None
+            watermark_ass_path = None
             try:
+                subtitle_ass_path = self._write_positioned_ass()
+                watermark_ass_path = self._write_watermark_ass()
+                graph, output_label = self._build_filter_graph(
+                    None,
+                    subtitle_ass_path,
+                    watermark_ass_path,
+                    preview=True,
+                )
                 subprocess.run(
                     [
                         self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
@@ -694,8 +1087,9 @@ class BlurVideoApp:
                     text=True,
                 )
             finally:
-                if subtitle_ass_path:
-                    subtitle_ass_path.unlink(missing_ok=True)
+                for ass_path in (subtitle_ass_path, watermark_ass_path):
+                    if ass_path:
+                        ass_path.unlink(missing_ok=True)
             self.preview = tk.PhotoImage(file=str(preview_path))
             self.preview_path = preview_path
             if old_preview_path and old_preview_path != preview_path:
@@ -711,7 +1105,7 @@ class BlurVideoApp:
                 text=f"{path.name}  •  {self.video_width} × {self.video_height}  •  {self._format_duration(self.duration)}"
             )
             self.status.configure(
-                text="Seret mouse untuk memilih area blur (opsional), atau tambahkan subtitle."
+                text="Seret mouse untuk memilih area blur, atau tambahkan subtitle dan watermark."
             )
             self._draw_preview()
         except (OSError, subprocess.CalledProcessError, KeyError, ValueError, json.JSONDecodeError) as error:
@@ -752,27 +1146,50 @@ class BlurVideoApp:
         preview_path = self._new_preview_path(request_id)
         self.preview_files.add(preview_path)
         subtitle_ass_path = None
+        watermark_ass_path = None
         try:
             subtitle_ass_path = self._write_positioned_ass()
+            watermark_ass_path = self._write_watermark_ass()
             graph, output_label = self._build_filter_graph(
                 self._get_source_region(),
                 subtitle_ass_path,
+                watermark_ass_path,
                 preview=True,
             )
         except OSError as error:
-            if subtitle_ass_path:
-                subtitle_ass_path.unlink(missing_ok=True)
+            for ass_path in (subtitle_ass_path, watermark_ass_path):
+                if ass_path:
+                    ass_path.unlink(missing_ok=True)
             self.status.configure(text="Gagal menyiapkan preview.")
             messagebox.showerror("Gagal memuat preview", str(error))
             return
         self.worker = threading.Thread(
             target=self._extract_preview,
-            args=(request_id, video_path, seconds, preview_path, graph, output_label, subtitle_ass_path),
+            args=(
+                request_id,
+                video_path,
+                seconds,
+                preview_path,
+                graph,
+                output_label,
+                subtitle_ass_path,
+                watermark_ass_path,
+            ),
             daemon=True,
         )
         self.worker.start()
 
-    def _extract_preview(self, request_id, video_path, seconds, preview_path, graph, output_label, subtitle_ass_path):
+    def _extract_preview(
+        self,
+        request_id,
+        video_path,
+        seconds,
+        preview_path,
+        graph,
+        output_label,
+        subtitle_ass_path,
+        watermark_ass_path,
+    ):
         try:
             subprocess.run(
                 [
@@ -796,8 +1213,9 @@ class BlurVideoApp:
                 detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)
                 self.messages.put(("preview_error", (request_id, detail)))
         finally:
-            if subtitle_ass_path:
-                subtitle_ass_path.unlink(missing_ok=True)
+            for ass_path in (subtitle_ass_path, watermark_ass_path):
+                if ass_path:
+                    ass_path.unlink(missing_ok=True)
 
     @staticmethod
     def _format_duration(seconds):
@@ -829,6 +1247,20 @@ class BlurVideoApp:
             return
         left, top, right, bottom = bounds
         self.canvas.create_image(left, top, anchor="nw", image=self.preview)
+        if self.watermark_text_value.get().strip() and self.watermark_drag_mode.get():
+            x = left + self.watermark_position[0] * self.preview.width()
+            y = top + self.watermark_position[1] * self.preview.height()
+            marker_radius = 8
+            self.canvas.create_oval(
+                x - marker_radius,
+                y - marker_radius,
+                x + marker_radius,
+                y + marker_radius,
+                outline="#20e0d0",
+                width=2,
+            )
+            self.canvas.create_line(x - 12, y, x + 12, y, fill="#20e0d0", width=2)
+            self.canvas.create_line(x, y - 12, x, y + 12, fill="#20e0d0", width=2)
         if self.subtitle_path and self.subtitle_drag_mode.get():
             x = left + self.subtitle_position[0] * self.preview.width()
             y = top + self.subtitle_position[1] * self.preview.height()
@@ -853,6 +1285,10 @@ class BlurVideoApp:
                 stipple="gray25",
             )
 
+    def _on_preview_canvas_configure(self, event=None):
+        self._draw_preview()
+        self._refresh_preview()
+
     def _clamp_to_image(self, x, y):
         bounds = self._image_bounds()
         if not bounds:
@@ -863,6 +1299,12 @@ class BlurVideoApp:
         return max(left, min(x, right)) - left, max(top, min(y, bottom)) - top
 
     def _start_selection(self, event):
+        if self.watermark_drag_mode.get():
+            point = self._clamp_to_image(event.x, event.y)
+            if point and self.watermark_text_value.get().strip():
+                self.watermark_dragging = True
+                self._set_watermark_position(point)
+            return
         if self.subtitle_drag_mode.get():
             point = self._clamp_to_image(event.x, event.y)
             if point and self.subtitle_path:
@@ -876,6 +1318,17 @@ class BlurVideoApp:
             self._draw_preview()
 
     def _update_selection(self, event):
+        if self.watermark_dragging:
+            point = self._clamp_to_image(event.x, event.y)
+            if not point:
+                bounds = self._image_bounds()
+                left, top, right, bottom = bounds
+                point = (
+                    max(left, min(event.x, right)) - left,
+                    max(top, min(event.y, bottom)) - top,
+                )
+            self._set_watermark_position(point)
+            return
         if self.subtitle_dragging:
             point = self._clamp_to_image(event.x, event.y)
             if not point:
@@ -906,6 +1359,9 @@ class BlurVideoApp:
             self._refresh_preview()
 
     def _finish_selection(self, _event):
+        if self.watermark_dragging:
+            self.watermark_dragging = False
+            return
         if self.subtitle_dragging:
             self.subtitle_dragging = False
             return
@@ -924,7 +1380,9 @@ class BlurVideoApp:
         if not self.preview:
             return
         self.subtitle_position = (
-            max(0.0, min(point[0] / self.preview.width(), 1.0)),
+            0.5
+            if self.subtitle_horizontal_center.get()
+            else max(0.0, min(point[0] / self.preview.width(), 1.0)),
             max(0.0, min(point[1] / self.preview.height(), 1.0)),
         )
         self._draw_preview()
@@ -958,10 +1416,11 @@ class BlurVideoApp:
             messagebox.showinfo("Pilih video", "Pilih video terlebih dahulu.")
             return
         region = self._get_source_region()
-        if not region and not self.mirror_video.get() and not self.subtitle_path:
+        has_watermark = bool(self.watermark_text_value.get().strip())
+        if not region and not self.mirror_video.get() and not self.subtitle_path and not has_watermark:
             messagebox.showinfo(
                 "Pilih efek",
-                "Pilih area blur, tambahkan subtitle, atau aktifkan pencerminan video.",
+                "Pilih area blur, tambahkan watermark atau subtitle, atau aktifkan pencerminan video.",
             )
             return
 
@@ -972,6 +1431,8 @@ class BlurVideoApp:
             output_suffix.append("blurred")
         if self.subtitle_path:
             output_suffix.append("subtitled")
+        if has_watermark:
+            output_suffix.append("watermarked")
         output_path = filedialog.asksaveasfilename(
             title="Simpan video hasil",
             initialdir=str(self.video_path.parent),
@@ -986,12 +1447,22 @@ class BlurVideoApp:
             messagebox.showerror("Lokasi tidak valid", "File hasil tidak boleh menimpa video sumber.")
             return
 
+        subtitle_ass_path = None
+        watermark_ass_path = None
         try:
             subtitle_ass_path = self._write_positioned_ass()
+            watermark_ass_path = self._write_watermark_ass()
         except OSError as error:
-            messagebox.showerror("Gagal menyiapkan subtitle", str(error))
+            for ass_path in (subtitle_ass_path, watermark_ass_path):
+                if ass_path:
+                    ass_path.unlink(missing_ok=True)
+            messagebox.showerror("Gagal menyiapkan efek", str(error))
             return
-        graph, video_output = self._build_filter_graph(region, subtitle_ass_path)
+        graph, video_output = self._build_filter_graph(
+            region,
+            subtitle_ass_path,
+            watermark_ass_path,
+        )
         command = [
             self.ffmpeg,
             "-hide_banner", "-y", "-i", str(self.video_path),
@@ -1013,12 +1484,12 @@ class BlurVideoApp:
         self.cancel_button.configure(state="normal")
         self.worker = threading.Thread(
             target=self._run_ffmpeg,
-            args=(command, output, subtitle_ass_path),
+            args=(command, output, subtitle_ass_path, watermark_ass_path),
             daemon=True,
         )
         self.worker.start()
 
-    def _run_ffmpeg(self, command, output, subtitle_ass_path=None):
+    def _run_ffmpeg(self, command, output, subtitle_ass_path=None, watermark_ass_path=None):
         lines = []
         try:
             self.process = subprocess.Popen(
@@ -1053,8 +1524,9 @@ class BlurVideoApp:
         except OSError as error:
             self.messages.put(("error", str(error)))
         finally:
-            if subtitle_ass_path:
-                subtitle_ass_path.unlink(missing_ok=True)
+            for ass_path in (subtitle_ass_path, watermark_ass_path):
+                if ass_path:
+                    ass_path.unlink(missing_ok=True)
             self.process = None
 
     def _check_messages(self):
@@ -1082,14 +1554,17 @@ class BlurVideoApp:
                     self.preview_path = preview_path
                     self.preview_time = seconds
                     self._draw_preview()
-                    if self.subtitle_path and self.selection:
-                        status = "Preview siap dengan blur dan subtitle."
-                    elif self.subtitle_path:
-                        status = "Preview siap dengan subtitle."
-                    elif self.selection:
-                        status = "Preview siap dengan blur."
-                    else:
-                        status = "Preview siap."
+                    features = []
+                    if self.selection:
+                        features.append("blur")
+                    if self.watermark_text_value.get().strip():
+                        features.append("watermark")
+                    if self.subtitle_path:
+                        features.append("subtitle")
+                    status = "Preview siap"
+                    if features:
+                        status += " dengan " + ", ".join(features)
+                    status += "."
                     self.status.configure(text=status)
                     if old_preview_path and old_preview_path != preview_path:
                         old_preview_path.unlink(missing_ok=True)
