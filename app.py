@@ -280,17 +280,19 @@ class BlurVideoApp:
         )
         self.subtitle_color_swatch.pack(side="left", padx=(5, 10))
         ttk.Label(subtitle_appearance_row, text="Kontur").pack(side="left", padx=(0, 4))
-        self.subtitle_outline_width_value = tk.IntVar(value=1)
-        ttk.Spinbox(
+        self.subtitle_outline_width_value = tk.DoubleVar(value=1.0)
+        self.subtitle_outline_width = ttk.Spinbox(
             subtitle_appearance_row,
             from_=0,
             to=10,
-            increment=1,
+            increment=0.1,
             textvariable=self.subtitle_outline_width_value,
-            state="readonly",
             width=5,
             command=self._on_subtitle_style_changed,
-        ).pack(side="left")
+        )
+        self.subtitle_outline_width.pack(side="left")
+        self.subtitle_outline_width.bind("<FocusOut>", self._normalize_subtitle_outline_width)
+        self.subtitle_outline_width.bind("<Return>", self._normalize_subtitle_outline_width)
         ttk.Label(subtitle_appearance_row, text="px").pack(side="left", padx=(4, 6))
         ttk.Button(
             subtitle_appearance_row,
@@ -309,6 +311,16 @@ class BlurVideoApp:
         self.subtitle_position_row = ttk.Frame(subtitle_settings)
         self.subtitle_position_row.pack(fill="x", pady=(6, 0))
         self.subtitle_font_dropdown_panel = ttk.Frame(subtitle_settings, padding=(4, 2))
+        self.subtitle_font_search_value = tk.StringVar(value="")
+        self.subtitle_font_search_row = ttk.Frame(self.subtitle_font_dropdown_panel)
+        self.subtitle_font_search_row.pack(fill="x", pady=(0, 4))
+        ttk.Label(self.subtitle_font_search_row, text="Cari font").pack(side="left")
+        self.subtitle_font_search = ttk.Entry(
+            self.subtitle_font_search_row,
+            textvariable=self.subtitle_font_search_value,
+        )
+        self.subtitle_font_search.pack(side="left", fill="x", expand=True, padx=(8, 0))
+        self.subtitle_font_search_value.trace_add("write", self._filter_subtitle_fonts)
         self.subtitle_font_canvas = tk.Canvas(
             self.subtitle_font_dropdown_panel,
             height=180,
@@ -335,6 +347,7 @@ class BlurVideoApp:
         self.subtitle_font_canvas.bind("<MouseWheel>", self._scroll_subtitle_fonts)
         self.subtitle_font_canvas.bind("<Button-4>", self._scroll_subtitle_fonts)
         self.subtitle_font_canvas.bind("<Button-5>", self._scroll_subtitle_fonts)
+        self.subtitle_font_options = []
         for family in self.subtitle_font_families:
             option = tk.Label(
                 self.subtitle_font_list,
@@ -355,6 +368,7 @@ class BlurVideoApp:
             option.bind("<MouseWheel>", self._scroll_subtitle_fonts)
             option.bind("<Button-4>", self._scroll_subtitle_fonts)
             option.bind("<Button-5>", self._scroll_subtitle_fonts)
+            self.subtitle_font_options.append((family, option))
         self.subtitle_font_dropdown_panel.pack(fill="x", before=self.subtitle_position_row)
         self.subtitle_font_dropdown_panel.pack_forget()
         self.subtitle_drag_mode = tk.BooleanVar(value=False)
@@ -428,6 +442,16 @@ class BlurVideoApp:
         self.watermark_opacity_label.pack(side="left")
 
         self.watermark_font_dropdown_panel = ttk.Frame(watermark_settings, padding=(4, 2))
+        self.watermark_font_search_value = tk.StringVar(value="")
+        self.watermark_font_search_row = ttk.Frame(self.watermark_font_dropdown_panel)
+        self.watermark_font_search_row.pack(fill="x", pady=(0, 4))
+        ttk.Label(self.watermark_font_search_row, text="Cari font").pack(side="left")
+        self.watermark_font_search = ttk.Entry(
+            self.watermark_font_search_row,
+            textvariable=self.watermark_font_search_value,
+        )
+        self.watermark_font_search.pack(side="left", fill="x", expand=True, padx=(8, 0))
+        self.watermark_font_search_value.trace_add("write", self._filter_watermark_fonts)
         self.watermark_font_canvas = tk.Canvas(
             self.watermark_font_dropdown_panel,
             height=180,
@@ -622,6 +646,16 @@ class BlurVideoApp:
             self.status.configure(text="Memperbarui preview sesuai gaya subtitle…")
             self._refresh_preview()
 
+    def _normalize_subtitle_outline_width(self, _event=None):
+        try:
+            value = float(self.subtitle_outline_width_value.get())
+        except (TypeError, ValueError):
+            value = 1.0
+        value = max(0.0, min(round(value, 2), 10.0))
+        self.subtitle_outline_width_value.set(value)
+        self._on_subtitle_style_changed()
+        return "break" if _event and _event.keysym == "Return" else None
+
     def _set_subtitle_font_display(self, family):
         family_index = self.subtitle_font_families.index(family)
         style_name = f"SubtitleFont{family_index}.TButton"
@@ -635,12 +669,24 @@ class BlurVideoApp:
             self.subtitle_font_dropdown_panel.pack_forget()
             self.subtitle_font_dropdown_open = False
         else:
+            self.subtitle_font_search_value.set("")
             self.subtitle_font_dropdown_panel.pack(
                 fill="x",
                 before=self.subtitle_position_row,
             )
             self.subtitle_font_dropdown_open = True
+            self.subtitle_font_search.focus_set()
         self._set_subtitle_font_display(self.subtitle_font_value.get())
+
+    def _filter_subtitle_fonts(self, *_):
+        query = self.subtitle_font_search_value.get().strip().casefold()
+        for family, option in self.subtitle_font_options:
+            if query in family.casefold():
+                option.pack(fill="x")
+            else:
+                option.pack_forget()
+        self.root.after_idle(self._update_subtitle_font_scroll_region)
+        self.subtitle_font_canvas.yview_moveto(0)
 
     def _update_subtitle_font_scroll_region(self, _event=None):
         self.subtitle_font_canvas.configure(
@@ -685,12 +731,24 @@ class BlurVideoApp:
             self.watermark_font_dropdown_panel.pack_forget()
             self.watermark_font_dropdown_open = False
         else:
+            self.watermark_font_search_value.set("")
             self.watermark_font_dropdown_panel.pack(
                 fill="x",
                 before=self.watermark_opacity_scale.master,
             )
             self.watermark_font_dropdown_open = True
+            self.watermark_font_search.focus_set()
         self._set_watermark_font_display(self.watermark_font_value.get())
+
+    def _filter_watermark_fonts(self, *_):
+        query = self.watermark_font_search_value.get().strip().casefold()
+        for family, option in self.watermark_font_options:
+            if query in family.casefold():
+                option.pack(fill="x")
+            else:
+                option.pack_forget()
+        self.root.after_idle(self._update_watermark_font_scroll_region)
+        self.watermark_font_canvas.yview_moveto(0)
 
     def _update_watermark_font_samples(self):
         sample = self.watermark_text_value.get().strip() or "Watermark"
@@ -869,11 +927,19 @@ class BlurVideoApp:
                 fields = line.split(",", 9)
                 if len(fields) == 10:
                     text = fields[9]
-                    if text.startswith("{") and "}" in text:
-                        closing_brace = text.find("}")
-                        text = text[:closing_brace] + r"\an5\pos(" + f"{x},{y}" + ")" + text[closing_brace:]
-                    else:
-                        text = position_tag + text
+                    text = re.sub(
+                        r"\{([^{}]*)\}",
+                        lambda match: "{"
+                        + re.sub(
+                            r"\\(?:pos\([^)]*\)|move\([^)]*\)|an[1-9])",
+                            "",
+                            match.group(1),
+                            flags=re.IGNORECASE,
+                        )
+                        + "}",
+                        text,
+                    )
+                    text = position_tag + text
                     fields[9] = text
                     line = ",".join(fields)
             lines.append(line)
@@ -900,12 +966,13 @@ class BlurVideoApp:
             for index in (1, 3, 5)
         )
         outline_color = f"&H00{outline_blue:02X}{outline_green:02X}{outline_red:02X}"
+        outline_width = f"{float(self.subtitle_outline_width_value.get()):.2f}".rstrip("0").rstrip(".")
         style = (
             f"FontName={self._escape_filter_value(font_name)},"
             f"FontSize={font_size},Bold={-1 if self.subtitle_bold_value.get() else 0},"
             f"Italic={-1 if self.subtitle_italic_value.get() else 0},"
             f"PrimaryColour={primary_color},OutlineColour={outline_color},"
-            f"Outline={self.subtitle_outline_width_value.get()},Shadow=1"
+            f"BorderStyle=1,Outline={outline_width},Shadow=0,Alignment=5"
         )
         return (
             f"subtitles=filename='{filename}':"
