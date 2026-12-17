@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import queue
 import re
@@ -13,6 +14,67 @@ from tkinter import colorchooser, filedialog, font as tkfont, messagebox, ttk
 
 PROJECT_DIR = Path(__file__).resolve().parent
 TEMP_DIR = PROJECT_DIR / ".temp"
+RESUME_INDEX_PATH = TEMP_DIR / "resume_jobs.json"
+RESUME_SEGMENT_SECONDS = 300
+
+
+def _escape_ass_filter_path(path):
+    filename = Path(path).as_posix().replace(":", "\\:")
+    return filename.replace("'", "'\\''")
+
+
+def _parse_ass_time(value):
+    match = re.fullmatch(r"(\d+):(\d{2}):(\d{2})\.(\d{2})", value)
+    if not match:
+        raise ValueError(f"Waktu subtitle ASS tidak valid: {value}")
+    hours, minutes, seconds, centiseconds = map(int, match.groups())
+    return ((hours * 60 + minutes) * 60 + seconds) * 100 + centiseconds
+
+
+def _format_ass_time(centiseconds):
+    hours, remainder = divmod(max(0, centiseconds), 360000)
+    minutes, remainder = divmod(remainder, 6000)
+    seconds, centiseconds = divmod(remainder, 100)
+    return f"{hours}:{minutes:02d}:{seconds:02d}.{centiseconds:02d}"
+
+
+def _write_segment_ass(source_path, segment_path, offset, duration):
+    source_path = Path(source_path)
+    segment_path = Path(segment_path)
+    segment_start = round(offset * 100)
+    segment_end = segment_start + round(duration * 100)
+    lines = []
+    for line in source_path.read_text(encoding="utf-8-sig").splitlines():
+        if not line.startswith("Dialogue:"):
+            lines.append(line)
+            continue
+        fields = line.split(",", 9)
+        if len(fields) != 10:
+            lines.append(line)
+            continue
+        cue_start = _parse_ass_time(fields[1])
+        cue_end = _parse_ass_time(fields[2])
+        if cue_end <= segment_start or cue_start >= segment_end:
+            continue
+        fields[1] = _format_ass_time(max(cue_start, segment_start) - segment_start)
+        fields[2] = _format_ass_time(min(cue_end, segment_end) - segment_start)
+        lines.append(",".join(fields))
+    segment_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _concat_file_entry(path):
+    filename = Path(path).as_posix().replace("'", "'\\''")
+    return f"file '{filename}'"
+
+
+def _is_disk_full_message(text):
+    return bool(
+        re.search(
+            r"no space left|not enough space|disk full|error writing trailer",
+            text,
+            re.IGNORECASE,
+        )
+    )
 
 
 def find_tool(name):
@@ -57,6 +119,7 @@ class BlurVideoApp:
         self.message_check_id = None
         self.process = None
         self.worker = None
+        self.resume_manifest_path = None
         self.messages = queue.Queue()
         self.preview_path = None
         self.subtitle_outline_color = "#000000"
@@ -188,6 +251,21 @@ class BlurVideoApp:
             text="Lossless (kualitas sama, ukuran file bisa lebih besar)",
             variable=self.lossless,
         ).pack(side="left", padx=(10, 0))
+
+        export_options_row = ttk.Frame(settings)
+        export_options_row.pack(fill="x", pady=(6, 0))
+        self.use_segments = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            export_options_row,
+            text="Pakai segmen (bisa dilanjutkan jika gagal; lebih lambat)",
+            variable=self.use_segments,
+        ).pack(anchor="w")
+        ttk.Label(
+            export_options_row,
+            text="Default nonaktif: ekspor biasa lebih cepat, tetapi harus diulang jika gagal.",
+            foreground="#666",
+            wraplength=500,
+        ).pack(anchor="w", padx=(22, 0))
 
         subtitle_settings = ttk.LabelFrame(
             self.controls_content,
@@ -527,6 +605,13 @@ class BlurVideoApp:
         actions.pack(fill="x", pady=(10, 0))
         self.process_button = ttk.Button(actions, text="Proses video", command=self._start_processing)
         self.process_button.pack(side="left")
+        self.resume_button = ttk.Button(
+            actions,
+            text="Lanjutkan ekspor",
+            command=self._resume_processing,
+            state="disabled",
+        )
+        self.resume_button.pack(side="left", padx=(8, 0))
         self.cancel_button = ttk.Button(
             actions,
             text="Batalkan",
@@ -911,7 +996,7 @@ class BlurVideoApp:
             raise ValueError("File ini tidak berisi subtitle SRT yang valid.")
         return content
 
-    def _write_positioned_ass(self):
+    def _write_positioned_ass(self, directory=None):
         if not self.subtitle_path or not self.subtitle_ass_content:
             return None
         playres_x_match = re.search(r"^PlayResX:\s*(\d+)", self.subtitle_ass_content, re.MULTILINE)
@@ -943,15 +1028,18 @@ class BlurVideoApp:
                     fields[9] = text
                     line = ",".join(fields)
             lines.append(line)
-        ass_path = TEMP_DIR / f"subtitle_{uuid.uuid4().hex}.ass"
+        ass_path = (
+            Path(directory) / "subtitle.ass"
+            if directory
+            else TEMP_DIR / f"subtitle_{uuid.uuid4().hex}.ass"
+        )
         ass_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return ass_path
 
     def _subtitle_filter(self, ass_path):
         if not ass_path:
             return None
-        filename = ass_path.as_posix().replace(":", "\\:")
-        filename = filename.replace("'", "'\\''")
+        filename = _escape_ass_filter_path(ass_path)
         font_name = self.subtitle_font_value.get()
         playres_y_match = re.search(r"^PlayResY:\s*(\d+)", self.subtitle_ass_content, re.MULTILINE)
         playres_y = int(playres_y_match.group(1)) if playres_y_match else 288
@@ -979,7 +1067,7 @@ class BlurVideoApp:
             f"force_style={self._escape_filter_value(style)}"
         )
 
-    def _write_watermark_ass(self):
+    def _write_watermark_ass(self, directory=None):
         text = self.watermark_text_value.get()
         if not text.strip() or not self.video_width or not self.video_height:
             return None
@@ -1021,7 +1109,11 @@ class BlurVideoApp:
             f"Dialogue: 0,0:00:00.00,{hours}:{minutes:02d}:{seconds:05.2f},"
             f"Watermark,,0,0,0,,{{\\an5\\pos({x},{y})}}{ass_text}\n"
         )
-        ass_path = TEMP_DIR / f"watermark_{uuid.uuid4().hex}.ass"
+        ass_path = (
+            Path(directory) / "watermark.ass"
+            if directory
+            else TEMP_DIR / f"watermark_{uuid.uuid4().hex}.ass"
+        )
         ass_path.write_text(content, encoding="utf-8")
         return ass_path
 
@@ -1054,8 +1146,7 @@ class BlurVideoApp:
 
         output_label = "[outv]"
         if watermark_ass_path:
-            filename = watermark_ass_path.as_posix().replace(":", "\\:")
-            filename = filename.replace("'", "'\\''")
+            filename = _escape_ass_filter_path(watermark_ass_path)
             graph += f";{output_label}subtitles=filename='{filename}'[watermarked]"
             output_label = "[watermarked]"
         subtitle_filter = self._subtitle_filter(subtitle_ass_path)
@@ -1088,6 +1179,8 @@ class BlurVideoApp:
             messagebox.showerror("FFmpeg tidak tersedia", "ffmpeg dan ffprobe harus tersedia di PATH.")
             return
         self.video_path = None
+        self.resume_manifest_path = None
+        self.resume_button.configure(state="disabled")
         self.preview = None
         self.selection = None
         old_preview_path = self.preview_path
@@ -1175,6 +1268,7 @@ class BlurVideoApp:
                 text="Seret mouse untuk memilih area blur, atau tambahkan subtitle dan watermark."
             )
             self._draw_preview()
+            self._refresh_resume_availability()
         except (OSError, subprocess.CalledProcessError, KeyError, ValueError, json.JSONDecodeError) as error:
             detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)
             self.video_path = None
@@ -1478,7 +1572,191 @@ class BlurVideoApp:
             return None
         return x, y, width, height
 
+    @staticmethod
+    def _source_fingerprint(path):
+        stat = Path(path).stat()
+        return {
+            "source_path": str(Path(path).resolve()),
+            "source_size": stat.st_size,
+            "source_mtime_ns": stat.st_mtime_ns,
+        }
+
+    def _read_resume_index(self):
+        try:
+            data = json.loads(RESUME_INDEX_PATH.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        if not isinstance(data, dict) or any(
+            not isinstance(source, str) or not isinstance(manifest, str)
+            for source, manifest in data.items()
+        ):
+            raise ValueError("Daftar checkpoint ekspor tidak valid.")
+        return data
+
+    def _write_resume_index(self, data):
+        temporary_path = RESUME_INDEX_PATH.with_name(RESUME_INDEX_PATH.name + ".tmp")
+        temporary_path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        os.replace(temporary_path, RESUME_INDEX_PATH)
+
+    def _read_resume_manifest(self, manifest_path):
+        manifest_path = Path(manifest_path)
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        required = (
+            "source_path", "source_size", "source_mtime_ns", "output_path",
+            "duration", "segment_seconds", "filter_graph", "video_output",
+            "subtitle_ass_path", "watermark_ass_path", "crf",
+        )
+        if not isinstance(manifest, dict) or any(key not in manifest for key in required):
+            raise ValueError("Data checkpoint ekspor tidak lengkap.")
+        if (
+            not isinstance(manifest["source_path"], str)
+            or not isinstance(manifest["output_path"], str)
+            or not isinstance(manifest["filter_graph"], str)
+            or not isinstance(manifest["video_output"], str)
+            or any(
+                path is not None and not isinstance(path, str)
+                for path in (manifest["subtitle_ass_path"], manifest["watermark_ass_path"])
+            )
+            or not isinstance(manifest["duration"], (int, float))
+            or not isinstance(manifest["segment_seconds"], (int, float))
+            or manifest["duration"] <= 0
+            or manifest["segment_seconds"] <= 0
+            or manifest["crf"] not in (0, 18)
+        ):
+            raise ValueError("Data checkpoint ekspor tidak valid.")
+        output_path = Path(manifest["output_path"]).resolve()
+        if not output_path.name or manifest_path.resolve() != Path(
+            str(output_path) + ".resume", "manifest.json"
+        ).resolve():
+            raise ValueError("Lokasi checkpoint ekspor tidak valid.")
+        return manifest
+
+    def _find_resume_manifest(self, video_path):
+        source_key = str(Path(video_path).resolve())
+        index = self._read_resume_index()
+        manifest_value = index.get(source_key)
+        if not manifest_value:
+            return None
+        manifest_path = Path(manifest_value)
+        if not manifest_path.is_file():
+            del index[source_key]
+            self._write_resume_index(index)
+            return None
+        manifest = self._read_resume_manifest(manifest_path)
+        current_source = self._source_fingerprint(video_path)
+        if any(manifest.get(key) != value for key, value in current_source.items()):
+            raise ValueError(
+                "Video sumber sudah berubah sejak checkpoint dibuat; ekspor ini tidak dapat dilanjutkan."
+            )
+        if Path(manifest["source_path"]).resolve() != Path(video_path).resolve():
+            raise ValueError("Checkpoint ini milik video sumber yang berbeda.")
+        return manifest_path
+
+    def _refresh_resume_availability(self):
+        if not self.video_path:
+            return
+        try:
+            self.resume_manifest_path = self._find_resume_manifest(self.video_path)
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            self.resume_manifest_path = None
+            messagebox.showwarning("Checkpoint tidak dapat dibaca", str(error))
+        self.resume_button.configure(
+            state="normal" if self.resume_manifest_path else "disabled"
+        )
+        if self.resume_manifest_path:
+            try:
+                manifest = self._read_resume_manifest(self.resume_manifest_path)
+                self.status.configure(
+                    text=f"Checkpoint ditemukan untuk {Path(manifest['output_path']).name}. "
+                    "Klik “Lanjutkan ekspor” setelah ruang penyimpanan tersedia."
+                )
+            except (OSError, ValueError, json.JSONDecodeError) as error:
+                self.resume_button.configure(state="disabled")
+                self.resume_manifest_path = None
+                messagebox.showwarning("Checkpoint tidak dapat dibaca", str(error))
+
+    def _register_resume_manifest(self, source_path, manifest_path):
+        index = self._read_resume_index()
+        index[str(Path(source_path).resolve())] = str(Path(manifest_path).resolve())
+        self._write_resume_index(index)
+
+    def _remove_resume_manifest(self, source_path, manifest_path):
+        index = self._read_resume_index()
+        source_key = str(Path(source_path).resolve())
+        if index.get(source_key) == str(Path(manifest_path).resolve()):
+            del index[source_key]
+            self._write_resume_index(index)
+
+    def _discard_resume_checkpoint(self, manifest_path):
+        try:
+            manifest = self._read_resume_manifest(manifest_path)
+            shutil.rmtree(Path(manifest_path).parent)
+            self._remove_resume_manifest(manifest["source_path"], manifest_path)
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            if not Path(manifest_path).exists():
+                self.resume_manifest_path = None
+                self.resume_button.configure(state="disabled")
+            messagebox.showerror("Gagal menghapus checkpoint", str(error))
+            return
+        self.resume_manifest_path = None
+        self.resume_button.configure(state="disabled")
+
+    def _resume_processing(self):
+        if not self.resume_manifest_path:
+            return
+        try:
+            manifest = self._read_resume_manifest(self.resume_manifest_path)
+            current_source = self._source_fingerprint(manifest["source_path"])
+            if any(manifest.get(key) != value for key, value in current_source.items()):
+                raise ValueError(
+                    "Video sumber sudah berubah sejak checkpoint dibuat; ekspor ini tidak dapat dilanjutkan."
+                )
+            if Path(manifest["output_path"]).resolve() == Path(manifest["source_path"]).resolve():
+                raise ValueError("Checkpoint mencoba menimpa video sumber.")
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            messagebox.showerror("Tidak dapat melanjutkan ekspor", str(error))
+            return
+        self._launch_segmented_export(self.resume_manifest_path, resuming=True)
+
+    def _launch_segmented_export(self, manifest_path, resuming=False):
+        self.progress["value"] = 0
+        self.progress_label.configure(text="0%")
+        status = "Melanjutkan ekspor bertahap…" if resuming else "Memproses video dalam segmen…"
+        self.status.configure(text=status)
+        self.process_button.configure(state="disabled")
+        self.resume_button.configure(state="disabled")
+        self.cancel_button.configure(state="normal")
+        self.worker = threading.Thread(
+            target=self._run_segmented_export,
+            args=(Path(manifest_path),),
+            daemon=True,
+        )
+        self.worker.start()
+
     def _start_processing(self):
+        if self.resume_manifest_path:
+            resume = messagebox.askyesnocancel(
+                "Checkpoint ditemukan",
+                "Lanjutkan ekspor yang tersimpan?\n\n"
+                "Pilih Tidak untuk membuang checkpoint dan memulai ekspor baru.",
+            )
+            if resume is None:
+                return
+            if resume:
+                self._resume_processing()
+                return
+            if not messagebox.askyesno(
+                "Buang checkpoint?",
+                "Segmen ekspor yang tersimpan akan dihapus permanen. Lanjutkan?",
+            ):
+                return
+            self._discard_resume_checkpoint(self.resume_manifest_path)
+            if self.resume_manifest_path:
+                return
+
         if not self.video_path:
             messagebox.showinfo("Pilih video", "Pilih video terlebih dahulu.")
             return
@@ -1514,22 +1792,78 @@ class BlurVideoApp:
             messagebox.showerror("Lokasi tidak valid", "File hasil tidak boleh menimpa video sumber.")
             return
 
+        if not self.use_segments.get():
+            self._start_single_export(output, region)
+            return
+
+        checkpoint_dir = Path(str(output) + ".resume")
+        if checkpoint_dir.exists():
+            messagebox.showerror(
+                "Checkpoint sudah ada",
+                f"Folder checkpoint sudah ada:\n{checkpoint_dir}\n"
+                "Pilih lokasi hasil lain atau lanjutkan ekspor yang tersimpan.",
+            )
+            return
+        checkpoint_created = False
+        try:
+            checkpoint_dir.mkdir(parents=True)
+            checkpoint_created = True
+            subtitle_ass_path = self._write_positioned_ass(checkpoint_dir)
+            watermark_ass_path = self._write_watermark_ass(checkpoint_dir)
+            graph, video_output = self._build_filter_graph(
+                region,
+                subtitle_ass_path,
+                watermark_ass_path,
+            )
+            manifest = {
+                **self._source_fingerprint(self.video_path),
+                "output_path": str(output.resolve()),
+                "duration": self.duration,
+                "segment_seconds": RESUME_SEGMENT_SECONDS,
+                "filter_graph": graph,
+                "video_output": video_output,
+                "subtitle_ass_path": str(subtitle_ass_path) if subtitle_ass_path else None,
+                "watermark_ass_path": str(watermark_ass_path) if watermark_ass_path else None,
+                "crf": 0 if self.lossless.get() else 18,
+            }
+            manifest_path = checkpoint_dir / "manifest.json"
+            temporary_manifest_path = checkpoint_dir / "manifest.json.tmp"
+            temporary_manifest_path.write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            os.replace(temporary_manifest_path, manifest_path)
+            self._register_resume_manifest(self.video_path, manifest_path)
+        except (OSError, ValueError) as error:
+            detail = str(error)
+            if checkpoint_created:
+                try:
+                    shutil.rmtree(checkpoint_dir)
+                except OSError as cleanup_error:
+                    detail += f"\n\nFolder checkpoint tidak dapat dibersihkan: {cleanup_error}"
+            messagebox.showerror("Gagal menyiapkan ekspor", detail)
+            return
+        self.resume_manifest_path = manifest_path
+        self._launch_segmented_export(manifest_path)
+
+    def _start_single_export(self, output, region):
         subtitle_ass_path = None
         watermark_ass_path = None
         try:
             subtitle_ass_path = self._write_positioned_ass()
             watermark_ass_path = self._write_watermark_ass()
-        except OSError as error:
+            graph, video_output = self._build_filter_graph(
+                region,
+                subtitle_ass_path,
+                watermark_ass_path,
+            )
+        except (OSError, ValueError) as error:
             for ass_path in (subtitle_ass_path, watermark_ass_path):
                 if ass_path:
                     ass_path.unlink(missing_ok=True)
             messagebox.showerror("Gagal menyiapkan efek", str(error))
             return
-        graph, video_output = self._build_filter_graph(
-            region,
-            subtitle_ass_path,
-            watermark_ass_path,
-        )
+
         command = [
             self.ffmpeg,
             "-hide_banner", "-y", "-i", str(self.video_path),
@@ -1537,17 +1871,14 @@ class BlurVideoApp:
             "-map", video_output, "-map", "0:a?",
             "-map_metadata", "0",
             "-c:v", "libx264", "-preset", "ultrafast",
+            "-crf", "0" if self.lossless.get() else "18",
+            "-c:a", "copy", "-progress", "pipe:1", "-nostats", str(output),
         ]
-        if self.lossless.get():
-            command.extend(["-crf", "0"])
-        else:
-            command.extend(["-crf", "18"])
-        command.extend(["-c:a", "copy", "-progress", "pipe:1", "-nostats", str(output)])
-
         self.progress["value"] = 0
         self.progress_label.configure(text="0%")
-        self.status.configure(text="Sedang memproses video…")
+        self.status.configure(text="Memproses video tanpa segmen…")
         self.process_button.configure(state="disabled")
+        self.resume_button.configure(state="disabled")
         self.cancel_button.configure(state="normal")
         self.worker = threading.Thread(
             target=self._run_ffmpeg,
@@ -1558,6 +1889,7 @@ class BlurVideoApp:
 
     def _run_ffmpeg(self, command, output, subtitle_ass_path=None, watermark_ass_path=None):
         lines = []
+        disk_full = False
         try:
             self.process = subprocess.Popen(
                 command,
@@ -1572,28 +1904,284 @@ class BlurVideoApp:
                 line = line.strip()
                 if line.startswith("out_time_ms=") and self.duration > 0:
                     try:
-                        percent = min(99, int(int(line.split("=", 1)[1]) / 1_000_000 / self.duration * 100))
+                        percent = min(
+                            99,
+                            int(int(line.split("=", 1)[1]) / 1_000_000 / self.duration * 100),
+                        )
                         self.messages.put(("progress", percent))
                     except ValueError:
                         pass
-                elif line and not line.startswith(("frame=", "fps=", "stream_", "bitrate=", "total_size=", "out_time=", "dup_frames=", "drop_frames=", "speed=", "progress=")):
+                elif line and not line.startswith(
+                    (
+                        "frame=", "fps=", "stream_", "bitrate=", "total_size=",
+                        "out_time=", "dup_frames=", "drop_frames=", "speed=", "progress=",
+                    )
+                ):
                     lines.append(line)
-                    lines = lines[-8:]
+                    lines = lines[-20:]
+                    disk_full = disk_full or _is_disk_full_message(line)
             return_code = self.process.wait()
             if return_code == 0:
-                self.messages.put(("done", str(output)))
+                self.messages.put(("single_done", str(output)))
             else:
-                self.messages.put(("error", "\n".join(lines) or f"FFmpeg keluar dengan kode {return_code}."))
+                cleanup_detail = ""
                 try:
                     output.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                except OSError as error:
+                    cleanup_detail = f"\n\nFile hasil sementara tidak dapat dihapus: {error}"
+                self.messages.put(
+                    (
+                        "single_error",
+                        {
+                            "detail": (
+                                "\n".join(lines)
+                                or f"FFmpeg keluar dengan kode {return_code}."
+                            )
+                            + cleanup_detail,
+                            "disk_full": disk_full,
+                        },
+                    )
+                )
         except OSError as error:
-            self.messages.put(("error", str(error)))
+            self.messages.put(
+                (
+                    "single_error",
+                    {
+                        "detail": str(error),
+                        "disk_full": getattr(error, "winerror", None) == 112
+                        or getattr(error, "errno", None) == 28,
+                    },
+                )
+            )
         finally:
             for ass_path in (subtitle_ass_path, watermark_ass_path):
                 if ass_path:
                     ass_path.unlink(missing_ok=True)
+            self.process = None
+
+    def _make_segment_filter_graph(self, manifest, checkpoint_dir, offset, duration):
+        graph = manifest["filter_graph"]
+        for key, prefix in (
+            ("subtitle_ass_path", "subtitle"),
+            ("watermark_ass_path", "watermark"),
+        ):
+            source_path = manifest[key]
+            if not source_path:
+                continue
+            if offset == 0:
+                segment_path = Path(source_path)
+            else:
+                segment_path = checkpoint_dir / f"{prefix}_segment.ass"
+                _write_segment_ass(source_path, segment_path, offset, duration)
+                graph = graph.replace(
+                    _escape_ass_filter_path(source_path),
+                    _escape_ass_filter_path(segment_path),
+                )
+        return graph
+
+    def _run_segmented_export(self, manifest_path):
+        checkpoint_dir = manifest_path.parent
+        output = None
+        assembling_path = None
+        active_segment_path = None
+        try:
+            manifest = self._read_resume_manifest(manifest_path)
+            source = Path(manifest["source_path"])
+            output = Path(manifest["output_path"])
+            duration = float(manifest["duration"])
+            segment_seconds = float(manifest["segment_seconds"])
+            segment_count = math.ceil(duration / segment_seconds)
+            completed_segments = 0
+
+            for index in range(segment_count):
+                offset = index * segment_seconds
+                segment_duration = min(segment_seconds, duration - offset)
+                segment_path = checkpoint_dir / f"segment_{index:05d}.mkv"
+                marker_path = checkpoint_dir / f"segment_{index:05d}.done"
+                try:
+                    marked_size = int(marker_path.read_text(encoding="ascii"))
+                    if segment_path.is_file() and segment_path.stat().st_size == marked_size and marked_size > 0:
+                        completed_segments += 1
+                        self.messages.put(
+                            ("progress", min(99, int((offset + segment_duration) / duration * 100)))
+                        )
+                        continue
+                except (OSError, ValueError):
+                    pass
+                segment_path.unlink(missing_ok=True)
+                marker_path.unlink(missing_ok=True)
+                active_segment_path = segment_path
+
+                graph = self._make_segment_filter_graph(
+                    manifest,
+                    checkpoint_dir,
+                    offset,
+                    segment_duration,
+                )
+                command = [
+                    self.ffmpeg,
+                    "-hide_banner", "-y",
+                    "-ss", f"{offset:.3f}", "-copyts",
+                    "-i", str(source), "-start_at_zero",
+                    "-t", f"{segment_duration:.3f}",
+                    "-filter_complex", graph,
+                    "-map", manifest["video_output"], "-map", "0:a?",
+                    "-map_metadata", "0",
+                    "-c:v", "libx264", "-preset", "ultrafast",
+                    "-crf", str(manifest["crf"]),
+                    "-c:a", "copy",
+                    "-progress", "pipe:1", "-nostats",
+                    str(segment_path),
+                ]
+                lines = []
+                disk_full = False
+                self.process = subprocess.Popen(
+                    command,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                )
+                for line in self.process.stdout:
+                    line = line.strip()
+                    if line.startswith("out_time_ms="):
+                        try:
+                            segment_progress = min(
+                                segment_duration,
+                                int(line.split("=", 1)[1]) / 1_000_000,
+                            )
+                            percent = min(
+                                99,
+                                int((offset + segment_progress) / duration * 100),
+                            )
+                            self.messages.put(("progress", percent))
+                        except ValueError:
+                            pass
+                    elif line and not line.startswith(
+                        (
+                            "frame=", "fps=", "stream_", "bitrate=", "total_size=",
+                            "out_time=", "dup_frames=", "drop_frames=", "speed=", "progress=",
+                        )
+                    ):
+                        lines.append(line)
+                        lines = lines[-20:]
+                        disk_full = disk_full or _is_disk_full_message(line)
+                return_code = self.process.wait()
+                if return_code:
+                    segment_path.unlink(missing_ok=True)
+                    active_segment_path = None
+                    detail = "\n".join(lines) or f"FFmpeg keluar dengan kode {return_code}."
+                    self.messages.put(
+                        (
+                            "resume_error",
+                            {
+                                "detail": detail,
+                                "disk_full": disk_full,
+                                "completed_segments": completed_segments,
+                                "segment_count": segment_count,
+                            },
+                        )
+                    )
+                    return
+                marker_path.write_text(str(segment_path.stat().st_size), encoding="ascii")
+                active_segment_path = None
+                completed_segments += 1
+
+            list_path = checkpoint_dir / "concat.txt"
+            list_path.write_text(
+                "\n".join(
+                    _concat_file_entry(checkpoint_dir / f"segment_{index:05d}.mkv")
+                    for index in range(segment_count)
+                ),
+                encoding="utf-8",
+            )
+            assembling_path = output.with_name(
+                output.stem + ".assembling" + output.suffix
+            )
+            self.messages.put(("status", "Menggabungkan segmen menjadi video akhir…"))
+            self.messages.put(("progress", 99))
+            concat_command = [
+                self.ffmpeg,
+                "-hide_banner", "-y",
+                "-f", "concat", "-safe", "0", "-i", str(list_path),
+                "-map", "0", "-map_metadata", "0", "-c", "copy",
+                "-progress", "pipe:1", "-nostats",
+                str(assembling_path),
+            ]
+            lines = []
+            disk_full = False
+            self.process = subprocess.Popen(
+                concat_command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+            )
+            for line in self.process.stdout:
+                line = line.strip()
+                if line and not line.startswith(
+                    (
+                        "frame=", "fps=", "stream_", "bitrate=", "total_size=",
+                        "out_time_ms=", "out_time=", "dup_frames=", "drop_frames=",
+                        "speed=", "progress=",
+                    )
+                ):
+                    lines.append(line)
+                    lines = lines[-20:]
+                    disk_full = disk_full or _is_disk_full_message(line)
+            return_code = self.process.wait()
+            if return_code:
+                assembling_path.unlink(missing_ok=True)
+                detail = "\n".join(lines) or f"FFmpeg keluar dengan kode {return_code}."
+                self.messages.put(
+                    (
+                        "resume_error",
+                        {
+                            "detail": detail,
+                            "disk_full": disk_full,
+                            "completed_segments": completed_segments,
+                            "segment_count": segment_count,
+                        },
+                    )
+                )
+                return
+            probe_result = subprocess.run(
+                [
+                    self.ffprobe, "-v", "error",
+                    "-show_entries", "format=duration",
+                    "-of", "default=nw=1:nk=1",
+                    str(assembling_path),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            if float(probe_result.stdout.strip()) <= 0:
+                raise ValueError("Video hasil gabungan tidak memiliki durasi yang valid.")
+            os.replace(assembling_path, output)
+            self.messages.put(("done", (str(output), str(checkpoint_dir), str(manifest_path))))
+        except (OSError, ValueError, subprocess.CalledProcessError, json.JSONDecodeError) as error:
+            if active_segment_path:
+                active_segment_path.unlink(missing_ok=True)
+            if assembling_path:
+                assembling_path.unlink(missing_ok=True)
+            self.messages.put(
+                (
+                    "resume_error",
+                    {
+                        "detail": str(error),
+                        "disk_full": getattr(error, "winerror", None) == 112
+                        or getattr(error, "errno", None) == 28,
+                        "completed_segments": locals().get("completed_segments", 0),
+                        "segment_count": locals().get("segment_count", 0),
+                    },
+                )
+            )
+        finally:
             self.process = None
 
     def _check_messages(self):
@@ -1641,12 +2229,83 @@ class BlurVideoApp:
                     if request_id == self.preview_request and not self.closing:
                         self.status.configure(text="Gagal memuat frame preview.")
                         messagebox.showerror("Gagal memuat preview", detail)
-                elif kind == "done":
+                elif kind == "status":
+                    self.status.configure(text=value)
+                elif kind == "single_done":
                     self.progress["value"] = 100
                     self.progress_label.configure(text="100%")
                     self.status.configure(text=f"Selesai: {value}")
-                    messagebox.showinfo("Selesai", f"Video hasil tersimpan di:\n{value}")
                     self._set_idle()
+                    messagebox.showinfo("Selesai", f"Video hasil tersimpan di:\n{value}")
+                elif kind == "single_error":
+                    self._set_idle()
+                    if value["disk_full"]:
+                        self.status.configure(
+                            text="Ruang penyimpanan penuh. Mode biasa harus diulang setelah ruang ditambah."
+                        )
+                        messagebox.showwarning(
+                            "Ruang penyimpanan penuh",
+                            "Ekspor tanpa segmen tidak dapat dilanjutkan dari titik berhenti. "
+                            "Kosongkan ruang lalu ulangi ekspor, atau aktifkan "
+                            "“Pakai segmen” agar ekspor berikutnya bisa dilanjutkan.\n\n"
+                            f"Detail FFmpeg:\n{value['detail']}",
+                        )
+                    else:
+                        self.status.configure(text="Proses gagal atau dibatalkan.")
+                        messagebox.showerror("Gagal memproses video", value["detail"])
+                elif kind == "done":
+                    output_path, checkpoint_dir, manifest_path = value
+                    self.progress["value"] = 100
+                    self.progress_label.configure(text="100%")
+                    self._set_idle()
+                    self.resume_manifest_path = None
+                    self.resume_button.configure(state="disabled")
+                    try:
+                        manifest = self._read_resume_manifest(manifest_path)
+                        shutil.rmtree(checkpoint_dir)
+                        self._remove_resume_manifest(
+                            manifest["source_path"],
+                            manifest_path,
+                        )
+                    except (OSError, ValueError, json.JSONDecodeError) as error:
+                        self.status.configure(text=f"Selesai: {output_path}. Checkpoint belum terhapus.")
+                        messagebox.showwarning(
+                            "Ekspor selesai",
+                            f"Video hasil tersimpan di:\n{output_path}\n\n"
+                            f"Checkpoint tidak dapat dibersihkan:\n{error}",
+                        )
+                    else:
+                        self.status.configure(text=f"Selesai: {output_path}")
+                        messagebox.showinfo("Selesai", f"Video hasil tersimpan di:\n{output_path}")
+                elif kind == "resume_error":
+                    self._set_idle()
+                    detail = value["detail"]
+                    completed = value["completed_segments"]
+                    total = value["segment_count"]
+                    if value["disk_full"]:
+                        self.status.configure(
+                            text="Ruang penyimpanan penuh. Kosongkan ruang, lalu klik “Lanjutkan ekspor”."
+                        )
+                        messagebox.showwarning(
+                            "Ruang penyimpanan penuh",
+                            "Ekspor berhenti karena ruang penyimpanan habis.\n"
+                            f"Segmen aman: {completed} dari {total}.\n\n"
+                            "Kosongkan ruang pada drive hasil, lalu klik “Lanjutkan ekspor”. "
+                            "Segmen yang sudah selesai akan dipakai kembali. Penggabungan akhir "
+                            "membutuhkan ruang tambahan kira-kira sebesar ukuran video hasil; "
+                            "jangan hapus folder checkpoint .resume.\n\n"
+                            f"Detail FFmpeg:\n{detail}",
+                        )
+                    else:
+                        self.status.configure(
+                            text="Ekspor berhenti; segmen yang sudah selesai tersimpan untuk dilanjutkan."
+                        )
+                        messagebox.showerror(
+                            "Ekspor terhenti",
+                            "Segmen yang sudah selesai tetap tersimpan. Perbaiki masalah berikut, "
+                            "lalu klik “Lanjutkan ekspor”.\n\n"
+                            f"Detail FFmpeg:\n{detail}",
+                        )
                 elif kind == "error":
                     self.status.configure(text="Proses gagal atau dibatalkan.")
                     self._set_idle()
@@ -1658,6 +2317,9 @@ class BlurVideoApp:
 
     def _set_idle(self):
         self.process_button.configure(state="normal")
+        self.resume_button.configure(
+            state="normal" if self.resume_manifest_path else "disabled"
+        )
         self.cancel_button.configure(state="disabled")
 
     def _cancel_processing(self):
