@@ -230,7 +230,18 @@ class BlurVideoApp:
             state="disabled",
         )
         self.timeline.pack(side="left", fill="x", expand=True)
-        self.timeline_time_label = ttk.Label(timeline, text="00:00.00 / 00:00.00", width=18)
+        self.timeline_time_value = tk.StringVar(value="00:00.00")
+        self.timeline_time_entry = ttk.Entry(
+            timeline,
+            textvariable=self.timeline_time_value,
+            width=11,
+            justify="center",
+            state="disabled",
+        )
+        self.timeline_time_entry.bind("<Return>", self._on_timeline_time_commit)
+        self.timeline_time_entry.bind("<FocusOut>", self._on_timeline_time_commit)
+        self.timeline_time_entry.pack(side="right", padx=(8, 0))
+        self.timeline_time_label = ttk.Label(timeline, text="/ 00:00.00", width=12)
         self.timeline_time_label.pack(side="right", padx=(8, 0))
 
         settings = ttk.Frame(self.controls_content)
@@ -1681,8 +1692,10 @@ class BlurVideoApp:
             self.root.after_cancel(self.preview_after_id)
             self.preview_after_id = None
         self.timeline.configure(state="disabled", to=1)
+        self.timeline_time_entry.configure(state="disabled")
         self.timeline_value.set(0)
-        self.timeline_time_label.configure(text="00:00.00 / 00:00.00")
+        self.timeline_time_value.set("00:00.00")
+        self.timeline_time_label.configure(text="/ 00:00.00")
         self.canvas.delete("all")
         self.video_label.configure(text="Memuat video…")
         try:
@@ -1752,8 +1765,11 @@ class BlurVideoApp:
             self.video_path = path
             self.selection = None
             self.selection_start = None
+            self.preview_time = 0.0
             self.timeline.configure(to=max(preview_end, 0.1), state="normal")
+            self.timeline_time_entry.configure(state="normal")
             self.timeline_value.set(0)
+            self.timeline_time_value.set("00:00.00")
             self._update_timeline_label()
             self.video_label.configure(
                 text=f"{path.name}  •  {self.video_width} × {self.video_height}  •  {self._format_duration(self.duration)}"
@@ -1767,6 +1783,7 @@ class BlurVideoApp:
             detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)
             self.video_path = None
             self.timeline.configure(state="disabled")
+            self.timeline_time_entry.configure(state="disabled")
             messagebox.showerror("Gagal membuka video", detail)
 
     def _new_preview_path(self, request_id):
@@ -1777,6 +1794,7 @@ class BlurVideoApp:
             return
         seconds = max(0.0, min(float(value), self.preview_end))
         self.preview_time = seconds
+        self.timeline_value.set(seconds)
         self._update_timeline_label()
         self.preview_request += 1
         request_id = self.preview_request
@@ -1788,9 +1806,33 @@ class BlurVideoApp:
             lambda: self._start_preview_request(request_id, seconds),
         )
 
+    def _on_timeline_time_commit(self, _event=None):
+        if not self.video_path or not self.duration:
+            return "break"
+        try:
+            seconds = self._parse_timestamp(self.timeline_time_value.get())
+        except ValueError as error:
+            self.timeline_time_value.set(self._format_timestamp(self.preview_time))
+            self.status.configure(text=str(error))
+            messagebox.showwarning("Waktu tidak valid", str(error), parent=self.root)
+            return "break"
+        if seconds > self.preview_end:
+            message = (
+                "Waktu melebihi durasi preview. "
+                f"Maksimum: {self._format_timestamp(self.preview_end)}."
+            )
+            self.timeline_time_value.set(self._format_timestamp(self.preview_time))
+            self.status.configure(text=message)
+            messagebox.showwarning("Waktu di luar video", message, parent=self.root)
+            return "break"
+        self.timeline_value.set(seconds)
+        self._on_timeline_changed(seconds)
+        return "break"
+
     def _update_timeline_label(self):
+        self.timeline_time_value.set(self._format_timestamp(self.preview_time))
         self.timeline_time_label.configure(
-            text=f"{self._format_timestamp(self.preview_time)} / {self._format_timestamp(self.duration)}"
+            text=f"/ {self._format_timestamp(self.duration)}"
         )
 
     def _start_preview_request(self, request_id, seconds):
@@ -1889,6 +1931,38 @@ class BlurVideoApp:
         if hours:
             return f"{int(hours):02d}:{int(minutes):02d}:{seconds:05.2f}"
         return f"{int(minutes):02d}:{seconds:05.2f}"
+
+    @staticmethod
+    def _parse_timestamp(value):
+        timestamp = str(value).strip().replace(",", ".")
+        try:
+            parts = timestamp.split(":")
+            if len(parts) == 1:
+                seconds = float(parts[0])
+            elif len(parts) == 2:
+                minutes = int(parts[0])
+                remainder = float(parts[1])
+                if minutes < 0 or remainder < 0 or remainder >= 60:
+                    raise ValueError
+                seconds = minutes * 60 + remainder
+            elif len(parts) == 3:
+                hours = int(parts[0])
+                minutes = int(parts[1])
+                remainder = float(parts[2])
+                if hours < 0 or not 0 <= minutes < 60 or not 0 <= remainder < 60:
+                    raise ValueError
+                seconds = hours * 3600 + minutes * 60 + remainder
+            else:
+                raise ValueError
+        except (OverflowError, ValueError):
+            raise ValueError(
+                "Format waktu tidak valid. Gunakan detik, MM:SS, atau HH:MM:SS."
+            ) from None
+        if not math.isfinite(seconds) or seconds < 0:
+            raise ValueError(
+                "Format waktu tidak valid. Gunakan detik, MM:SS, atau HH:MM:SS."
+            )
+        return seconds
 
     def _image_bounds(self):
         if not self.preview:

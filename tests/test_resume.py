@@ -32,6 +32,19 @@ class SegmentSubtitleTests(unittest.TestCase):
             self.assertNotIn("outside", segment.read_text(encoding="utf-8"))
 
 
+class TimelineTimestampTests(unittest.TestCase):
+    def test_timestamps_accept_seconds_and_clock_formats(self):
+        self.assertEqual(app.BlurVideoApp._parse_timestamp("90.5"), 90.5)
+        self.assertEqual(app.BlurVideoApp._parse_timestamp("01:30.5"), 90.5)
+        self.assertEqual(app.BlurVideoApp._parse_timestamp("1:01:30,5"), 3690.5)
+
+    def test_timestamp_rejects_invalid_components_and_non_finite_values(self):
+        for value in ("-1", "01:60", "1:60:00", "nan", "1:2:3:4"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "Format waktu tidak valid"):
+                    app.BlurVideoApp._parse_timestamp(value)
+
+
 class ConcatListTests(unittest.TestCase):
     def test_concat_entry_escapes_quotes_and_keeps_spaces(self):
         entry = _concat_file_entry(Path("D:/video's folder/part 1.mkv"))
